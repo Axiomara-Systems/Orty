@@ -120,11 +120,14 @@ def ensure_primary_client(request: Request | None = None) -> dict:
     runtime = get_runtime(request)
     primary = runtime.clients_repo.get_primary_client()
     if primary:
+        if not primary.get("is_admin"):
+            primary = runtime.clients_repo.set_admin_status(primary["client_id"], True) or primary
         return primary
     created = runtime.clients_repo.create_client(
         name="Primary Root Client",
         preferences={"role": "root", "ui_default": True},
         is_primary=True,
+        is_admin=True,
     )
     return runtime.clients_repo.get_client(created["client_id"]) or created
 

@@ -39,7 +39,7 @@ This deployment path assumes:
 - Vertex AI credentials come from the Cloud Run service account, not a local model process inside the container
 - `ORTY_SHARED_SECRET` is stored in Secret Manager
 - `ORTY_ADMIN_SECRET` is stored in Secret Manager and gates the model upload endpoint
-- `/v1/admin/models/download-link` is public and returns the configured public LiteRT/TFLite model URL; it does not require the admin secret
+- `/v1/models/download-link` is public and returns a URL for the requested LiteRT-LM artifact. For gated Hugging Face `litert-community/Gemma3-1B-IT` artifacts, Orty uses a server-side `ORTY_HUGGINGFACE_TOKEN` to resolve a short-lived download URL without exposing the token to Alfred. The legacy `/v1/admin/models/download-link` route remains as a compatibility alias.
 - `ORTY_ALFRED_CLIENT_KEY` is set as a Cloud Run environment variable for Alfred client registration
 - Cloud Run is configured for HTTP/2 end-to-end so streaming and model download traffic stay on the h2c path
 - The container entrypoint uses an h2c-capable ASGI server (`Hypercorn`); plain `uvicorn` will 502 under Cloud Run HTTP/2

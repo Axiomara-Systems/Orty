@@ -243,6 +243,8 @@ class ModelDownloadLinkResponse(BaseModel):
     model_id: str
     download_url: str
     filename: str | None = None
+    sha256: str | None = None
+    size_bytes: int | None = None
 
 
 class MemoryRecordCreateRequest(BaseModel):
