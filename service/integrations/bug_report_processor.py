@@ -86,8 +86,11 @@ class BugReportProcessor:
         client_id: str,
         metadata: dict | None = None,
         max_attempts: int = 3,
+        task_id: str | None = None,
     ) -> dict | None:
         """Process a bug through the COMPLETE Orty-supervised lifecycle.
+
+        Pass task_id to continue a task that submit_to_codey already created.
 
         Lifecycle with ITERATION:
         1. Submit for TRIAGE
@@ -117,13 +120,14 @@ class BugReportProcessor:
 
         # Phase 1: Submit for TRIAGE
         logger.info(f"Phase 1: TRIAGE - Submitting {report_id} to Codey")
-        task = self._submit_for_triage(report_id, title, summary, details, client_id, metadata)
+        if task_id is None:
+            task = self._submit_for_triage(report_id, title, summary, details, client_id, metadata)
 
-        if not task:
-            logger.error(f"Failed to submit {report_id} for triage")
-            return None
+            if not task:
+                logger.error(f"Failed to submit {report_id} for triage")
+                return None
 
-        task_id = task.get("task_id")
+            task_id = task.get("task_id")
         self._update_bug_status(report_id, "in_triage", task_id)
 
         # Phase 2: Wait for and review triage results
@@ -137,9 +141,14 @@ class BugReportProcessor:
         confidence = triage_result.get("confidence", 0)
         logger.info(f"Triage complete: confidence={confidence:.0%}")
 
-        # NOTE: We proceed EVEN with low confidence
-        # Low confidence = more attempts, not blocked
-        # Codey can try fixes in cloned workspace safely
+        # Codey refuses to plan below 75% confidence until its tracing has run
+        # (contract 2.3.2), so run tracing first. Low confidence still proceeds:
+        # fixes are only ever applied to Codey's isolated clone.
+        if confidence < 0.75:
+            logger.info(f"Confidence {confidence:.0%} is low; running Codey tracing")
+            tracing = self.codey_client.execute_tracing(task_id, triage_result.get("tracing_plan") or {})
+            if not tracing.ok:
+                logger.warning(f"Tracing failed for {task_id}: {tracing.error or tracing.detail}")
 
         # Phase 3-5: ITERATIVE FIX ATTEMPTS
         logger.info(f"Phase 3-5: ITERATIVE FIX - Up to {max_attempts} attempts for {report_id}")
@@ -161,7 +170,18 @@ class BugReportProcessor:
                 logger.warning(f"No patches in plan for attempt {attempt}, trying different approach")
                 continue
 
-            # Review and approve plan (auto-approve for iteration)
+            # High-risk plans wait for the user; everything else is approved by Orty.
+            if self.require_approval_for_high_risk and self._plan_is_high_risk(plan_result):
+                logger.info(f"Plan for {report_id} is high risk; waiting for the user's approval")
+                self._update_bug_status(report_id, "waiting_user_approval", task_id)
+                return {
+                    "report_id": report_id,
+                    "task_id": task_id,
+                    "final_phase": "waiting_user_approval",
+                    "success": False,
+                    "attempts": attempt,
+                }
+
             logger.info(f"Approving plan for attempt {attempt}")
             self._approve_plan_auto(task_id)
             self._update_bug_status(report_id, "plan_approved", task_id)
@@ -178,7 +198,7 @@ class BugReportProcessor:
                 continue
 
             # Check if execution was successful
-            result_ok = execution_result.get("result", {}).get("ok", False)
+            result_ok = self._artifact_result(execution_result).get("ok", False)
             if not result_ok:
                 logger.warning(f"Patch application failed for attempt {attempt}")
                 # Reset task status in Codey to allow re-planning
@@ -236,7 +256,7 @@ class BugReportProcessor:
         ``process_bug_lifecycle()``.
         """
         del source_created_at
-        return self._submit_for_triage(
+        task = self._submit_for_triage(
             report_id=report_id,
             title=title,
             summary=summary,
@@ -244,6 +264,10 @@ class BugReportProcessor:
             client_id=client_id,
             metadata=metadata,
         )
+        if task:
+            # Record the hand-off so the report and the Codey task stay linked.
+            self._update_bug_status(report_id, "in_codey_processing", task.get("task_id"))
+        return task
 
     def _submit_for_triage(
         self,
@@ -348,6 +372,11 @@ class BugReportProcessor:
         logger.error(f"Failed to get fix plan for {task_id}: {response.error if response else 'No response'}")
         return None
 
+    @staticmethod
+    def _plan_is_high_risk(plan: dict) -> bool:
+        steps = plan.get("ordered_steps") or []
+        return any(str(step.get("risk_level", "")).lower() == "high" for step in steps)
+
     def _approve_plan_auto(self, task_id: str) -> bool:
         """Auto-approve plan for iteration."""
         response = self.codey_client.approve_plan(task_id, approved_by="orty_supervisor")
@@ -379,23 +408,27 @@ class BugReportProcessor:
         response = self.codey_client.verify_task(task_id)
 
         if response.ok:
-            # Check task status from response
-            if response.task:
-                status = response.task.get("status", "")
-                if status == "completed":
-                    return {"passed": True}
-                elif status == "failed":
-                    return {"passed": False, "reason": "tests_failed"}
-            # Check result from response (artifact response)
-            if response.result:
-                result = response.result.get("result", {})
-                if result.get("passed"):
-                    return {"passed": True}
-                elif result.get("failed"):
-                    return {"passed": False, "reason": result.get("summary", "unknown")}
+            # Codey answers with a verification artifact: payload.result holds the outcome.
+            outcome = self._artifact_result(response.result or {})
+            if outcome.get("ok"):
+                return {"passed": True}
+            if outcome:
+                reason = outcome.get("error") or f"exit code {outcome.get('exit_code')}"
+                return {"passed": False, "reason": str(reason)}
 
         logger.warning(f"Verification failed for {task_id}: {response.error or response.detail}")
         return {"passed": False, "reason": response.error or response.detail or "unknown"}
+
+    @staticmethod
+    def _artifact_result(artifact: dict) -> dict:
+        """Return the `result` dict of a Codey artifact response (payload.result, or result)."""
+        if not isinstance(artifact, dict):
+            return {}
+        payload = artifact.get("payload")
+        if isinstance(payload, dict) and isinstance(payload.get("result"), dict):
+            return payload["result"]
+        result = artifact.get("result")
+        return result if isinstance(result, dict) else {}
 
     def _update_bug_status(self, report_id: str, status: str, codey_task_id: str | None) -> None:
         """Update bug report status in database."""

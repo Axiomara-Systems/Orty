@@ -85,59 +85,16 @@ class CodeyClient:
         return self._post("/tasks", payload)
 
     def get_task(self, task_id: str) -> CodeyTaskResponse:
-        """Get task details by ID.
+        """Get task details by ID over Codey's HTTP API.
 
-        Reads directly from Codey's task storage for efficiency.
-
-        Args:
-            task_id: Task identifier
-
-        Returns:
-            CodeyTaskResponse with task details or error
+        Codey runs as its own user with its own data folder, so its files are not
+        read directly; the API is the contract.
         """
-        import json
-        from pathlib import Path
-
-        # Read task directly from Codey's storage
-        task_file = Path(f"/home/ortluk/ortluk-hub/Codey/data/tasks/{task_id}/task.json")
-
-        if not task_file.exists():
-            return CodeyTaskResponse(ok=False, error="Task not found")
-
-        try:
-            with open(task_file) as f:
-                task_data = json.load(f)
-            return CodeyTaskResponse(ok=True, task=task_data)
-        except Exception as e:
-            return CodeyTaskResponse(ok=False, error=str(e))
+        return self._get(f"/tasks/{task_id}")
 
     def get_artifact(self, task_id: str, artifact_type: str) -> CodeyTaskResponse:
-        """Get task artifact by type.
-
-        Reads directly from Codey's artifact storage.
-
-        Args:
-            task_id: Task identifier
-            artifact_type: Artifact type (e.g., "bug_triage", "fix_plan")
-
-        Returns:
-            CodeyTaskResponse with artifact or error
-        """
-        import json
-        from pathlib import Path
-
-        # Read artifact directly from Codey's storage
-        artifact_file = Path(f"/home/ortluk/ortluk-hub/Codey/data/tasks/{task_id}/artifacts/{artifact_type}.json")
-
-        if not artifact_file.exists():
-            return CodeyTaskResponse(ok=False, error="Artifact not found")
-
-        try:
-            with open(artifact_file) as f:
-                artifact_data = json.load(f)
-            return CodeyTaskResponse(ok=True, artifact=artifact_data)
-        except Exception as e:
-            return CodeyTaskResponse(ok=False, error=str(e))
+        """Get a task artifact by type (for example "bug_triage" or "fix_plan")."""
+        return self._get(f"/tasks/{task_id}/artifacts/{artifact_type}")
 
     def list_events(self, task_id: str, limit: int = 100) -> CodeyTaskResponse:
         """List task events."""
@@ -187,8 +144,7 @@ class CodeyClient:
         Returns:
             CodeyTaskResponse with tracing results or error
         """
-        # For now, use triage endpoint - tracing is part of triage
-        return self._post(f"/tasks/{task_id}/triage", {})
+        return self._post(f"/tasks/{task_id}/trace", {})
 
     def execute_task(
         self,
@@ -215,7 +171,7 @@ class CodeyClient:
         Returns:
             CodeyTaskResponse with verification results or error
         """
-        return self._post(f"/tasks/{task_id}/verify", {"command_type": "test", "command": "pytest -q"})
+        return self._post(f"/tasks/{task_id}/verify", {"command_type": "test", "command": "python -m pytest -q"})
 
     def approve_plan(self, task_id: str, approved_by: str = "orty_supervisor") -> CodeyTaskResponse:
         """Approve a fix plan for a task.

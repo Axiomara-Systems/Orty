@@ -76,6 +76,9 @@ class Settings:
         self.CODEY_URL: str | None = os.getenv("CODEY_URL")
         self.CODEY_API_KEY: str | None = os.getenv("CODEY_API_KEY")
         self.CODEY_ALFRED_WORKSPACE: str = os.getenv("CODEY_ALFRED_WORKSPACE", "")
+        # When true, a submitted bug report is worked through Codey's whole lifecycle
+        # (triage, tracing, plan, approval, patch, verify) in a background thread.
+        self.CODEY_AUTORUN: bool = os.getenv("CODEY_AUTORUN", "false").strip().lower() in {"1", "true", "yes", "on"}
         self.ALFRED_DOCS_ROOT: str | None = (os.getenv("ALFRED_DOCS_ROOT") or "").strip() or None
 
         # Vertex AI configuration
