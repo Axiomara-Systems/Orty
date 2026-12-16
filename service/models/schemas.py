@@ -27,6 +27,8 @@ class ChatRequest(BaseModel):
     history_limit: int = Field(default=10, ge=1, le=50)
     reset_conversation: bool = False
     persist: bool = True
+    turn_id: str | None = Field(default=None, min_length=1, max_length=100)
+    occurred_at: int | None = Field(default=None, ge=0)
     client: str | None = Field(default=None, min_length=1, max_length=120)
     assistant_name: str | None = Field(default=None, min_length=1, max_length=120)
     personality_preset: str | None = Field(default=None, min_length=1, max_length=80)

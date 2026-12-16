@@ -18,6 +18,7 @@ from service.api.routes.v1_models import router as v1_models_router
 from service.api.routes.v1_memory import router as v1_memory_router
 from service.api.routes.v1_memory import compat_router as memory_sync_compat_router
 from service.api.routes.v1_stt import router as v1_stt_router
+from service.api.routes.v1_transcript import router as v1_transcript_router
 from service.api.routes.v1_tts import router as v1_tts_router
 
 def create_app() -> FastAPI:
@@ -51,6 +52,7 @@ def create_app() -> FastAPI:
     app.include_router(memory_sync_compat_router)
     app.include_router(v1_bots_router)
     app.include_router(v1_ask_orty_router)
+    app.include_router(v1_transcript_router)
     app.include_router(v1_stt_router)
     app.include_router(v1_tts_router)
 

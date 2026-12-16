@@ -51,9 +51,17 @@ async def chat(payload: ChatRequest, request: Request, auth: dict = Depends(get_
     tool_call_metadata = generated.get("tool_call_metadata") or []
 
     if payload.persist:
-        runtime.memory_store.append_message(conversation_id, 'user', payload.message, client_id=client_id)
+        # With a turn_id from the device, the same turn arriving later through transcript sync is not stored twice.
+        runtime.memory_store.append_message(
+            conversation_id, 'user', payload.message, client_id=client_id,
+            turn_id=payload.turn_id, occurred_at=payload.occurred_at,
+        )
         if reply.strip():
-            runtime.memory_store.append_message(conversation_id, 'assistant', reply, client_id=client_id)
+            runtime.memory_store.append_message(
+                conversation_id, 'assistant', reply, client_id=client_id,
+                turn_id=payload.turn_id,
+                occurred_at=(payload.occurred_at + 1) if payload.occurred_at is not None else None,
+            )
 
     logger.info(
         "chat_request_completed conversation_id=%s client_id=%s provider=%s handled_by=%s fallback_used=%s total_ms=%d message_chars=%d history=%d",

@@ -13,6 +13,7 @@ from service.storage.clients_repo import ClientsRepository
 from service.storage.db import Database, build_database
 from service.storage.memory_records_repo import MemoryRecordsRepository
 from service.storage.memory_summaries_repo import MemorySummariesRepository
+from service.storage.transcript_repo import TranscriptRepository
 from service.supervisor.bot_registry import BotRegistry
 from service.supervisor.bot_runner import BotRunner
 from service.supervisor.events import BotEventWriter
@@ -45,6 +46,7 @@ class RuntimeContainer:
     loop_queue: LoopQueueRepository
     loop_sessions: LoopSessionStore
     orty_loop: OrtyLoop
+    transcript_repo: TranscriptRepository
 
 
 def build_runtime(db_path: str | None = None) -> RuntimeContainer:
@@ -116,6 +118,7 @@ def build_runtime(db_path: str | None = None) -> RuntimeContainer:
         loop_queue=loop_queue,
         loop_sessions=loop_sessions,
         orty_loop=orty_loop,
+        transcript_repo=TranscriptRepository(db),
     )
 
 

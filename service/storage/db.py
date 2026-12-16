@@ -164,6 +164,38 @@ class SQLiteDB(Database):
             }
             if "client_id" not in message_columns:
                 conn.execute("ALTER TABLE messages ADD COLUMN client_id TEXT")
+            # Transcript: every message has a stable turn_id (idempotent uploads, deletion, recall) and the
+            # time it happened on the device. Older rows are backfilled from their database ids and created_at.
+            if "turn_id" not in message_columns:
+                conn.execute("ALTER TABLE messages ADD COLUMN turn_id TEXT")
+            if "occurred_at" not in message_columns:
+                conn.execute("ALTER TABLE messages ADD COLUMN occurred_at INTEGER")
+            conn.execute("UPDATE messages SET turn_id = 'legacy-' || id WHERE turn_id IS NULL")
+            conn.execute(
+                "UPDATE messages SET occurred_at = CAST(strftime('%s', created_at) AS INTEGER) * 1000 "
+                "WHERE occurred_at IS NULL"
+            )
+            conn.execute(
+                "UPDATE messages SET occurred_at = 0 WHERE occurred_at IS NULL"
+            )
+            conn.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS uq_messages_client_turn_role ON messages (client_id, turn_id, role)"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_messages_client_occurred ON messages (client_id, occurred_at, id)"
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS transcript_tombstones (
+                    client_id TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    ref TEXT NOT NULL,
+                    cutoff_ms INTEGER,
+                    deleted_at TEXT NOT NULL,
+                    PRIMARY KEY (client_id, kind, ref)
+                )
+                """
+            )
             conn.execute(
                 """
                 CREATE INDEX IF NOT EXISTS idx_messages_conversation_id_id
