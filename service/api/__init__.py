@@ -31,12 +31,15 @@ def create_app() -> FastAPI:
         if settings.ORTY_LOOP_ENABLED:
             ensure_primary_client(None)  # the loop runs as Orty's own identity
             app.state.runtime.orty_loop.start()
+        if settings.ORTY_EMBEDDINGS_ENABLED:
+            app.state.runtime.embedding_indexer.start()
 
     @app.on_event("shutdown")
     async def shutdown() -> None:
         runtime = getattr(app.state, "runtime", None)
         if runtime is not None:
             await runtime.orty_loop.stop()
+            await runtime.embedding_indexer.stop()
             await runtime.bot_runner.shutdown()
         await voice_proxy_gateway.aclose()
 

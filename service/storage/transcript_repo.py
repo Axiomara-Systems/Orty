@@ -209,14 +209,24 @@ class TranscriptRepository:
             (client_id, kind, ref, cutoff_ms, utc_now_iso()),
         )
 
+    @staticmethod
+    def _drop_vectors(conn, client_id: str, where: str, params: tuple) -> None:
+        conn.execute(
+            "DELETE FROM embeddings WHERE client_id = ? AND kind = 'message' AND ref_id IN "
+            f"(SELECT CAST(id AS TEXT) FROM messages WHERE client_id = ? AND {where})",
+            (client_id, client_id, *params),
+        )
+
     def delete_turn(self, client_id: str, turn_id: str) -> int:
         with self.db.connect() as conn:
+            self._drop_vectors(conn, client_id, "turn_id = ?", (turn_id,))
             result = conn.execute("DELETE FROM messages WHERE client_id = ? AND turn_id = ?", (client_id, turn_id))
             self._tombstone(conn, client_id, "turn", turn_id)
             return result.rowcount
 
     def delete_conversation(self, client_id: str, conversation_id: str) -> int:
         with self.db.connect() as conn:
+            self._drop_vectors(conn, client_id, "conversation_id = ?", (conversation_id,))
             result = conn.execute(
                 "DELETE FROM messages WHERE client_id = ? AND conversation_id = ?", (client_id, conversation_id)
             )
@@ -226,6 +236,7 @@ class TranscriptRepository:
     def delete_all(self, client_id: str) -> int:
         """Everything up to now. Turns that happened later (new conversation afterwards) are still accepted."""
         with self.db.connect() as conn:
+            conn.execute("DELETE FROM embeddings WHERE client_id = ?", (client_id,))
             result = conn.execute("DELETE FROM messages WHERE client_id = ?", (client_id,))
             self._tombstone(conn, client_id, "all", "*", cutoff_ms=now_ms())
             return result.rowcount

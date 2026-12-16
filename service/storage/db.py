@@ -186,6 +186,22 @@ class SQLiteDB(Database):
             )
             conn.execute(
                 """
+                CREATE TABLE IF NOT EXISTS embeddings (
+                    kind TEXT NOT NULL,
+                    ref_id TEXT NOT NULL,
+                    model TEXT NOT NULL,
+                    client_id TEXT NOT NULL,
+                    dim INTEGER NOT NULL,
+                    vector BLOB NOT NULL,
+                    text_hash TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    PRIMARY KEY (kind, ref_id, model)
+                )
+                """
+            )
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_embeddings_client_model ON embeddings (client_id, model)")
+            conn.execute(
+                """
                 CREATE TABLE IF NOT EXISTS transcript_tombstones (
                     client_id TEXT NOT NULL,
                     kind TEXT NOT NULL,

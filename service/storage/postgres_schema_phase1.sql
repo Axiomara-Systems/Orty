@@ -346,3 +346,17 @@ CREATE TABLE IF NOT EXISTS loop_sessions (
     session_json TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
+
+-- Semantic recall embeddings (same as db.py). Not exercised by the local test suite.
+CREATE TABLE IF NOT EXISTS embeddings (
+    kind TEXT NOT NULL,
+    ref_id TEXT NOT NULL,
+    model TEXT NOT NULL,
+    client_id TEXT NOT NULL,
+    dim INTEGER NOT NULL,
+    vector BYTEA NOT NULL,
+    text_hash TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (kind, ref_id, model)
+);
+CREATE INDEX IF NOT EXISTS idx_embeddings_client_model ON embeddings (client_id, model);

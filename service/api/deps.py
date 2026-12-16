@@ -14,6 +14,10 @@ from service.storage.db import Database, build_database
 from service.storage.memory_records_repo import MemoryRecordsRepository
 from service.storage.memory_summaries_repo import MemorySummariesRepository
 from service.storage.transcript_repo import TranscriptRepository
+from service.embeddings.embedder import OllamaEmbedder
+from service.embeddings.indexer import EmbeddingIndexer
+from service.embeddings.retriever import HybridRetriever
+from service.embeddings.store import EmbeddingStore
 from service.supervisor.bot_registry import BotRegistry
 from service.supervisor.bot_runner import BotRunner
 from service.supervisor.events import BotEventWriter
@@ -47,6 +51,8 @@ class RuntimeContainer:
     loop_sessions: LoopSessionStore
     orty_loop: OrtyLoop
     transcript_repo: TranscriptRepository
+    embedding_indexer: EmbeddingIndexer
+    retriever: HybridRetriever
 
 
 def build_runtime(db_path: str | None = None) -> RuntimeContainer:
@@ -100,6 +106,11 @@ def build_runtime(db_path: str | None = None) -> RuntimeContainer:
         poll_seconds=settings.ORTY_LOOP_POLL_SECONDS,
     )
 
+    embedder = OllamaEmbedder(settings.OLLAMA_BASE_URL, settings.ORTY_EMBED_MODEL)
+    embedding_store = EmbeddingStore(db, embedder.model)
+    embedding_indexer = EmbeddingIndexer(db=db, store=embedding_store, embedder=embedder)
+    retriever = HybridRetriever(db=db, store=embedding_store, embedder=embedder)
+
     return RuntimeContainer(
         db=db,
         clients_repo=clients_repo,
@@ -119,6 +130,8 @@ def build_runtime(db_path: str | None = None) -> RuntimeContainer:
         loop_sessions=loop_sessions,
         orty_loop=orty_loop,
         transcript_repo=TranscriptRepository(db),
+        embedding_indexer=embedding_indexer,
+        retriever=retriever,
     )
 
 

@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import time
 
@@ -5,6 +6,8 @@ from fastapi import APIRouter, Depends, Request
 
 from service.api.deps import get_request_auth, get_runtime
 from service.ai import ChatRequestContext
+from service.config import settings
+from service.embeddings.retriever import format_recall
 from service.models.schemas import ChatRequest, ChatResponse, EscalationContext
 
 router = APIRouter()
@@ -24,7 +27,11 @@ async def chat(payload: ChatRequest, request: Request, auth: dict = Depends(get_
         limit=payload.history_limit,
         client_id=client_id,
     )
+    recall_messages: list[dict[str, str]] = []
+    if settings.ORTY_SEMANTIC_RECALL_ENABLED and payload.escalation_context is not None and client_id:
+        recall_messages = await _semantic_recall_messages(runtime, client_id, payload.message, conversation_id)
     effective_history = [
+        *recall_messages,
         *history,
         *[{"role": msg.role, "content": msg.content} for msg in payload.recent_messages],
         *_escalation_context_messages(payload.escalation_context),
@@ -88,6 +95,21 @@ async def chat(payload: ChatRequest, request: Request, auth: dict = Depends(get_
         context_version=payload.escalation_context.context_version if payload.escalation_context else None,
         summary_id=payload.escalation_context.summary_id if payload.escalation_context else None,
     )
+
+
+async def _semantic_recall_messages(runtime, client_id: str, message: str, conversation_id: str) -> list[dict[str, str]]:
+    """Fuller recall for escalated turns: relevant older turns and memories, never blocking the reply."""
+    try:
+        result = await asyncio.to_thread(
+            runtime.retriever.retrieve, client_id, message,
+            conversation_id=conversation_id, exclude_recent_in_conversation=20,
+        )
+    except Exception:
+        logger.exception("semantic recall failed; continuing without it")
+        return []
+    text = format_recall(result)
+    logger.info("semantic_recall mode=%s items=%d", result.mode, len(result.items))
+    return [{"role": "system", "content": text}] if text else []
 
 
 def _escalation_context_messages(context: EscalationContext | None) -> list[dict[str, str]]:

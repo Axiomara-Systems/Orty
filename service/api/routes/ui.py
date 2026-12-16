@@ -424,7 +424,8 @@ async def ui_chat(payload: ChatRequest, request: Request):
 async def ui_loop_status(request: Request):
     if not _is_ui_authenticated(request):
         raise HTTPException(status_code=401, detail='Unauthorized')
-    return get_runtime(request).orty_loop.status()
+    runtime = get_runtime(request)
+    return {**runtime.orty_loop.status(), "embeddings": runtime.embedding_indexer.status()}
 
 
 @router.get('', response_class=HTMLResponse)
