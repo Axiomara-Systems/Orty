@@ -5,6 +5,8 @@ from html import escape
 from pathlib import Path
 import time
 
+import logging
+
 from fastapi import APIRouter, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
@@ -13,6 +15,7 @@ from service.api.deps import ensure_primary_client, get_runtime
 from service.config import settings
 from service.models.schemas import ChatRequest, ChatResponse
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix='/ui', tags=['ui'], redirect_slashes=False)
 root_router = APIRouter(tags=['ui'])
 UI_SESSION_COOKIE = "orty_ui_session"
@@ -408,7 +411,20 @@ async def ui_chat(payload: ChatRequest, request: Request):
         runtime.memory_store.append_message(conversation_id, 'user', payload.message, client_id=admin_client['client_id'])
         runtime.memory_store.append_message(conversation_id, 'assistant', reply, client_id=admin_client['client_id'])
 
+    # The admin chat is attached to Orty's loop: the exchange becomes part of the loop's session.
+    try:
+        runtime.orty_loop.note_operator_exchange(payload.message, reply)
+    except Exception:
+        logger.exception("could not attach admin chat exchange to the loop")
+
     return ChatResponse(reply=reply, conversation_id=conversation_id, used_history=len(history))
+
+
+@router.get('/loop')
+async def ui_loop_status(request: Request):
+    if not _is_ui_authenticated(request):
+        raise HTTPException(status_code=401, detail='Unauthorized')
+    return get_runtime(request).orty_loop.status()
 
 
 @router.get('', response_class=HTMLResponse)

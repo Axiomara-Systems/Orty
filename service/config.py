@@ -54,6 +54,9 @@ class Settings:
         self.SQLITE_TIMEOUT_SECONDS: float = float(os.getenv("SQLITE_TIMEOUT_SECONDS", "5"))
 
         self.FS_READ_ROOT: str = os.getenv("FS_READ_ROOT", ".")
+        # Orty's own background loop (runs as his identity, with or without a chat attached). Off by default.
+        self.ORTY_LOOP_ENABLED: bool = os.getenv("ORTY_LOOP_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"}
+        self.ORTY_LOOP_POLL_SECONDS: float = float(os.getenv("ORTY_LOOP_POLL_SECONDS", "2"))
         self.SMART_HOME_PROVIDER: str = os.getenv("SMART_HOME_PROVIDER", "").strip().lower()
         self.SMARTTHINGS_PAT: str | None = os.getenv("SMARTTHINGS_PAT")
         self.SMARTTHINGS_DEVICE_MAP: str = os.getenv("SMARTTHINGS_DEVICE_MAP", "{}")

@@ -292,6 +292,39 @@ class SQLiteDB(Database):
                 conn.execute("ALTER TABLE memory_records ADD COLUMN source_created_at INTEGER")
             if "source_updated_at" not in memory_record_columns:
                 conn.execute("ALTER TABLE memory_records ADD COLUMN source_updated_at INTEGER")
+            # Scope separates user memory (Android clients) from an agent's own operational and
+            # organizational memory. Existing rows are user memory; every query filters on scope.
+            if "scope" not in memory_record_columns:
+                conn.execute("ALTER TABLE memory_records ADD COLUMN scope TEXT NOT NULL DEFAULT 'user'")
+            if "owner" not in memory_record_columns:
+                conn.execute("ALTER TABLE memory_records ADD COLUMN owner TEXT")
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS loop_queue (
+                    item_id TEXT PRIMARY KEY,
+                    source TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    payload_json TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    result_json TEXT,
+                    error TEXT,
+                    created_at TEXT NOT NULL,
+                    claimed_at TEXT,
+                    completed_at TEXT
+                )
+                """
+            )
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_loop_queue_status_created ON loop_queue (status, created_at)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_loop_queue_source_created ON loop_queue (source, created_at)")
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS loop_sessions (
+                    identity TEXT PRIMARY KEY,
+                    session_json TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+                """
+            )
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_memory_records_client_created ON memory_records (client_id, created_at)"
             )

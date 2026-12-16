@@ -18,6 +18,9 @@ from service.supervisor.bot_runner import BotRunner
 from service.supervisor.events import BotEventWriter
 from service.integrations.codey_client import CodeyClient
 from service.integrations.bug_report_processor import BugReportProcessor
+from service.loop.orty_loop import OrtyLoop
+from service.loop.queue_repo import LoopQueueRepository
+from service.loop.session import LoopSessionStore
 
 
 logger = logging.getLogger("orty.auth")
@@ -39,6 +42,9 @@ class RuntimeContainer:
     ai_service: AIService
     codey_client: CodeyClient | None
     codey_bug_processor: BugReportProcessor | None
+    loop_queue: LoopQueueRepository
+    loop_sessions: LoopSessionStore
+    orty_loop: OrtyLoop
 
 
 def build_runtime(db_path: str | None = None) -> RuntimeContainer:
@@ -81,6 +87,17 @@ def build_runtime(db_path: str | None = None) -> RuntimeContainer:
         codey_bug_processor=codey_bug_processor,
     )
 
+    loop_queue = LoopQueueRepository(db)
+    loop_sessions = LoopSessionStore(db)
+    orty_loop = OrtyLoop(
+        queue=loop_queue,
+        sessions=loop_sessions,
+        clients_repo=clients_repo,
+        memory_records_repo=memory_records_repo,
+        ai_service=ai_service,
+        poll_seconds=settings.ORTY_LOOP_POLL_SECONDS,
+    )
+
     return RuntimeContainer(
         db=db,
         clients_repo=clients_repo,
@@ -96,6 +113,9 @@ def build_runtime(db_path: str | None = None) -> RuntimeContainer:
         ai_service=ai_service,
         codey_client=codey_client,
         codey_bug_processor=codey_bug_processor,
+        loop_queue=loop_queue,
+        loop_sessions=loop_sessions,
+        orty_loop=orty_loop,
     )
 
 
