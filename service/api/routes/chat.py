@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import re
 import time
 
 from fastapi import APIRouter, Depends, Request
@@ -60,14 +61,23 @@ async def chat(payload: ChatRequest, request: Request, auth: dict = Depends(get_
     if payload.persist:
         # With a turn_id from the device, the same turn arriving later through transcript sync is not stored twice.
         runtime.memory_store.append_message(
-            conversation_id, 'user', payload.message, client_id=client_id,
+            conversation_id, 'user', payload.transcript_message or payload.message, client_id=client_id,
             turn_id=payload.turn_id, occurred_at=payload.occurred_at,
         )
+        # Only a search Orty ran himself is recorded. Findings the phone fetched and wrapped around the question
+        # stay out of the transcript: it keeps the question and the answer.
+        searched = _own_web_search(payload.message, generated)
+        if searched:
+            runtime.memory_store.append_message(
+                conversation_id, 'tool', f"web_search: {searched}", client_id=client_id,
+                turn_id=payload.turn_id,
+                occurred_at=(payload.occurred_at + 1) if payload.occurred_at is not None else None,
+            )
         if reply.strip():
             runtime.memory_store.append_message(
                 conversation_id, 'assistant', reply, client_id=client_id,
                 turn_id=payload.turn_id,
-                occurred_at=(payload.occurred_at + 1) if payload.occurred_at is not None else None,
+                occurred_at=(payload.occurred_at + 2) if payload.occurred_at is not None else None,
             )
 
     logger.info(
@@ -95,6 +105,17 @@ async def chat(payload: ChatRequest, request: Request, auth: dict = Depends(get_
         context_version=payload.escalation_context.context_version if payload.escalation_context else None,
         summary_id=payload.escalation_context.summary_id if payload.escalation_context else None,
     )
+
+
+_WEB_SEARCH_CALL = re.compile(r"^\s*/tool\s+web_search\s+(.+)$", re.IGNORECASE | re.DOTALL)
+
+
+def _own_web_search(message: str, generated: dict) -> str | None:
+    """The query, when Orty ran the web_search tool for this turn; None for anything else."""
+    if generated.get("handled_by") != "tool":
+        return None
+    match = _WEB_SEARCH_CALL.match(message)
+    return match.group(1).strip()[:300] if match else None
 
 
 async def _semantic_recall_messages(runtime, client_id: str, message: str, conversation_id: str) -> list[dict[str, str]]:

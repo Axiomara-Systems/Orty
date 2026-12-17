@@ -63,7 +63,7 @@ class MemoryStore:
                     '''
                     SELECT role, content
                     FROM messages
-                    WHERE conversation_id = ?
+                    WHERE conversation_id = ? AND role IN ('user', 'assistant')
                     ORDER BY occurred_at DESC, id DESC
                     LIMIT ?
                     ''',
@@ -74,7 +74,7 @@ class MemoryStore:
                     '''
                     SELECT role, content
                     FROM messages
-                    WHERE conversation_id = ? AND client_id = ?
+                    WHERE conversation_id = ? AND client_id = ? AND role IN ('user', 'assistant')
                     ORDER BY occurred_at DESC, id DESC
                     LIMIT ?
                     ''',

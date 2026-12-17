@@ -180,3 +180,57 @@ def test_migration_backfills_old_messages(tmp_path):
     SQLiteDB(path)  # starting again migrates
     row = sqlite3.connect(path).execute("SELECT turn_id, occurred_at FROM messages").fetchone()
     assert row[0].startswith("legacy-") and row[1] == 1714557600000
+
+
+def test_upload_replaces_what_an_escalated_chat_stored_for_the_same_turn():
+    auth = make_client("wrap")
+
+    async def fake_generate_with_meta(message, history=None, request_context=None):
+        return {"reply": "About six miles.", "tool_calls": [], "provider": "fake", "handled_by": "fake"}
+
+    app.state.runtime.ai_service.generate_with_meta = fake_generate_with_meta
+    wrapper = "Use the web findings below to answer.\nQuestion: how far is it to helper?\nWeb findings:\n..."
+    sent = request("POST", "/chat", json={
+        "message": wrapper, "transcript_message": "how far is it to helper?",
+        "conversation_id": "w", "turn_id": "tw1", "occurred_at": T0}, headers=auth)
+    assert sent.status_code == 200, sent.text
+    turns = request("GET", "/v1/transcript", params={"conversation_id": "w"}, headers=auth).json()["turns"]
+    assert sorted((t["role"], t["content"]) for t in turns) == [
+        ("assistant", "About six miles."), ("user", "how far is it to helper?")]
+
+    # the device's own record wins, including its conversation id, and nothing is duplicated
+    first = upload(auth, [
+        {"turn_id": "tw1", "conversation_id": "main", "role": "user", "content": "how far is it to Helper?", "occurred_at": T0 - 5},
+        {"turn_id": "tw1", "conversation_id": "main", "role": "assistant", "content": "About six miles.", "occurred_at": T0 + 9},
+    ]).json()
+    assert first["accepted"] == 0 and first["duplicates"] == 2
+    turns = request("GET", "/v1/transcript", params={"conversation_id": "main"}, headers=auth).json()["turns"]
+    assert sorted((t["role"], t["content"]) for t in turns) == [
+        ("assistant", "About six miles."), ("user", "how far is it to Helper?")]
+    assert request("GET", "/v1/transcript", params={"conversation_id": "w"}, headers=auth).json()["turns"] == []
+
+
+def test_only_a_search_orty_ran_himself_is_recorded():
+    auth = make_client("search")
+
+    async def tool_generate(message, history=None, request_context=None):
+        return {"reply": "I found this on the web: Helper.", "tool_calls": [], "provider": "tool", "handled_by": "tool"}
+
+    async def plain_generate(message, history=None, request_context=None):
+        return {"reply": "ok", "tool_calls": [], "provider": "fake", "handled_by": "fake"}
+
+    app.state.runtime.ai_service.generate_with_meta = tool_generate
+    request("POST", "/chat", json={"message": "/tool web_search distance to helper utah", "conversation_id": "s1",
+                                    "turn_id": "ts1", "occurred_at": T0}, headers=auth)
+    # a prompt the phone built from its own search is not a tool call by Orty
+    app.state.runtime.ai_service.generate_with_meta = plain_generate
+    request("POST", "/chat", json={"message": "Use the web findings below...\nWeb findings: x", "conversation_id": "s2",
+                                    "transcript_message": "how far?", "turn_id": "ts2", "occurred_at": T0 + 5}, headers=auth)
+    first = request("GET", "/v1/transcript", params={"conversation_id": "s1"}, headers=auth).json()["turns"]
+    second = request("GET", "/v1/transcript", params={"conversation_id": "s2"}, headers=auth).json()["turns"]
+    assert [t["role"] for t in first].count("tool") == 1
+    assert next(t for t in first if t["role"] == "tool")["content"] == "web_search: distance to helper utah"
+    assert "tool" not in [t["role"] for t in second]
+    # tool rows are not fed back to the model as history
+    history = app.state.runtime.memory_store.get_recent_messages("s1", limit=10)
+    assert all(m["role"] in ("user", "assistant") for m in history)

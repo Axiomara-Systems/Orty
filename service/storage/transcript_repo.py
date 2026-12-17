@@ -77,10 +77,24 @@ class TranscriptRepository:
                     rejected.append({"turn_id": turn_id, "role": role, "reason": reason})
                     continue
                 existing = conn.execute(
-                    "SELECT 1 FROM messages WHERE client_id = ? AND turn_id = ? AND role = ?",
+                    "SELECT id, content, conversation_id, occurred_at FROM messages "
+                    "WHERE client_id = ? AND turn_id = ? AND role = ?",
                     (client_id, turn_id, role),
                 ).fetchone()
                 if existing:
+                    # The device's record of a turn is the true one. An escalated chat may have stored the turn
+                    # first, under the same id but with the prompt Orty was sent; make it match the device.
+                    if (existing["content"], existing["conversation_id"], existing["occurred_at"]) != (
+                        content, conversation_id, occurred_at
+                    ):
+                        conn.execute(
+                            "UPDATE messages SET content = ?, conversation_id = ?, occurred_at = ? WHERE id = ?",
+                            (content, conversation_id, occurred_at, existing["id"]),
+                        )
+                        conn.execute(
+                            "DELETE FROM embeddings WHERE client_id = ? AND kind = 'message' AND ref_id = ?",
+                            (client_id, str(existing["id"])),
+                        )
                     duplicates += 1
                     continue
                 conn.execute(

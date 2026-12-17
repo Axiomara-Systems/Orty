@@ -29,6 +29,9 @@ class ChatRequest(BaseModel):
     persist: bool = True
     turn_id: str | None = Field(default=None, min_length=1, max_length=100)
     occurred_at: int | None = Field(default=None, ge=0)
+    # What the user actually said, when `message` is a prompt built around it (for example web findings
+    # wrapped around the question). This is what the transcript keeps.
+    transcript_message: str | None = Field(default=None, min_length=1, max_length=8000)
     client: str | None = Field(default=None, min_length=1, max_length=120)
     assistant_name: str | None = Field(default=None, min_length=1, max_length=120)
     personality_preset: str | None = Field(default=None, min_length=1, max_length=80)

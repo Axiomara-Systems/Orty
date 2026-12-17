@@ -37,7 +37,7 @@ class EmbeddingIndexer:
             messages = conn.execute(
                 "SELECT 'message' AS kind, CAST(m.id AS TEXT) AS ref_id, m.client_id AS client_id, m.content AS text "
                 "FROM messages m LEFT JOIN embeddings e ON e.kind = 'message' AND e.ref_id = CAST(m.id AS TEXT) AND e.model = ? "
-                "WHERE e.ref_id IS NULL AND m.client_id IS NOT NULL ORDER BY m.occurred_at DESC, m.id DESC LIMIT ?",
+                "WHERE e.ref_id IS NULL AND m.client_id IS NOT NULL AND m.role IN ('user', 'assistant') ORDER BY m.occurred_at DESC, m.id DESC LIMIT ?",
                 (self.store.model, limit),
             ).fetchall()
             records = conn.execute(
@@ -70,7 +70,7 @@ class EmbeddingIndexer:
         with self.db.connect() as conn:
             n = conn.execute(
                 "SELECT (SELECT COUNT(*) FROM messages m LEFT JOIN embeddings e ON e.kind = 'message' AND "
-                "e.ref_id = CAST(m.id AS TEXT) AND e.model = ? WHERE e.ref_id IS NULL AND m.client_id IS NOT NULL) + "
+                "e.ref_id = CAST(m.id AS TEXT) AND e.model = ? WHERE e.ref_id IS NULL AND m.client_id IS NOT NULL AND m.role IN ('user', 'assistant')) + "
                 "(SELECT COUNT(*) FROM memory_records r LEFT JOIN embeddings e ON e.kind = 'record' AND "
                 "e.ref_id = r.record_id AND e.model = ? WHERE e.ref_id IS NULL AND r.deleted_at IS NULL) AS n",
                 (self.store.model, self.store.model),

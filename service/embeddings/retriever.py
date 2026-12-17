@@ -66,11 +66,11 @@ class HybridRetriever:
                 marks = ",".join("?" for _ in ids)
                 rows = conn.execute(
                     f"SELECT CAST(id AS TEXT) AS ref_id, conversation_id, role, content, occurred_at FROM messages "
-                    f"WHERE client_id = ? AND CAST(id AS TEXT) IN ({marks})", (client_id, *ids)).fetchall()
+                    f"WHERE client_id = ? AND role IN ('user', 'assistant') AND CAST(id AS TEXT) IN ({marks})", (client_id, *ids)).fetchall()
             else:
                 rows = conn.execute(
                     "SELECT CAST(id AS TEXT) AS ref_id, conversation_id, role, content, occurred_at FROM messages "
-                    "WHERE client_id = ? ORDER BY occurred_at DESC, id DESC LIMIT ?", (client_id, limit or 200)).fetchall()
+                    "WHERE client_id = ? AND role IN ('user', 'assistant') ORDER BY occurred_at DESC, id DESC LIMIT ?", (client_id, limit or 200)).fetchall()
         return {r["ref_id"]: dict(r) for r in rows}
 
     def _load_records(self, client_id: str, ids: list[str] | None = None, limit: int | None = None) -> dict[str, dict]:
@@ -146,7 +146,7 @@ class HybridRetriever:
             with self.db.connect() as conn:
                 rows = conn.execute(
                     "SELECT CAST(id AS TEXT) AS ref_id FROM messages WHERE client_id = ? AND conversation_id = ? "
-                    "ORDER BY occurred_at DESC, id DESC LIMIT ?",
+                    "AND role IN ('user', 'assistant') ORDER BY occurred_at DESC, id DESC LIMIT ?",
                     (client_id, conversation_id, exclude_recent_in_conversation)).fetchall()
             skip = {r["ref_id"] for r in rows}
 
