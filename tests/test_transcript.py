@@ -266,14 +266,24 @@ def test_admin_chat_sees_client_activity_counts_but_never_content():
     assert "watched-phone" in overview and "2 turns" in overview and secret not in overview
 
 
-def test_clients_overview_is_an_admin_tool_and_the_admin_chat_is_an_admin_client(monkeypatch):
+def test_overview_tools_are_open_to_every_client_but_scoped_to_the_caller_and_the_admin_chat_is_an_admin_client(monkeypatch):
     runtime = app.state.runtime
     other = make_client("ordinary-phone")
     asked = lambda auth, text: request("POST", "/chat", json={"message": text, "persist": False}, headers=auth).json()["reply"]
 
-    # an ordinary client cannot use it, however it asks
-    assert "for the Orty admin only" in asked(other, "/tool clients_overview")
-    assert "ordinary-phone" not in asked(other, "/tool clients_overview")
+    # an ordinary client may use it, but sees only itself
+    mine = asked(other, "/tool clients_overview")
+    assert "ordinary-phone" in mine and "Your client:" in mine and "Managed clients:" not in mine
+    assert "watched-phone" not in mine
+
+    # the other overview tools are scoped the same way: naming another client's id does not widen them
+    asked({"x-orty-secret": settings.ORTY_SHARED_SECRET}, "/tool echo hi")  # makes sure the primary client exists
+    primary_id = runtime.clients_repo.get_primary_client()["client_id"]
+    other_id = next(c["client_id"] for c in runtime.clients_repo.list_clients() if c["name"] == "ordinary-phone")
+    runtime.memory_records_repo.create_record(client_id=primary_id, memory_type="fact", content="primary secret fact", summary="primary secret fact", tags=[], importance=0.5, source="test")
+    memory_reply = asked(other, f"/tool memory_overview {primary_id}")
+    assert "primary secret fact" not in memory_reply and primary_id[:8] not in memory_reply
+    assert other_id[:8] in memory_reply
 
     # the shared secret authenticates as the primary client, which is an admin
     admin_secret = {"x-orty-secret": settings.ORTY_SHARED_SECRET}

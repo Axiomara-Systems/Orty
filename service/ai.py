@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta, timezone
 import base64
@@ -92,7 +93,8 @@ class GenerationResult(TypedDict):
 
 
 # Tools that show other clients' state; only a request from an admin client may run them.
-ADMIN_ONLY_TOOLS = frozenset({"clients_overview"})
+# The client a /tool call is scoped to. None means unscoped (the admin, or no client context).
+_TOOL_SCOPE: contextvars.ContextVar[str | None] = contextvars.ContextVar("orty_tool_scope", default=None)
 
 
 @dataclass(frozen=True)
@@ -1375,18 +1377,24 @@ class AIService:
                 "Please provide a shorter input."
             )
 
-        if tool_name in ADMIN_ONLY_TOOLS and not self._is_admin_context(request_context):
-            return f"The {tool_name} tool is for the Orty admin only."
-
         tool = self._tools.get(tool_name)
         if tool is None:
             available = ", ".join(sorted(self._tools.keys()))
             return f"Tool '{tool_name}' is not available. Available tools: {available}."
 
-        output = tool(tool_input)
-        if inspect.isawaitable(output):
-            return await output
-        return output
+        # Overview tools are open to every client but show a non-admin client only its own records.
+        client = request_context.current_client if request_context else None
+        scope = None
+        if client and client.get("client_id") and not self._is_admin_context(request_context):
+            scope = client["client_id"]
+        token = _TOOL_SCOPE.set(scope)
+        try:
+            output = tool(tool_input)
+            if inspect.isawaitable(output):
+                return await output
+            return output
+        finally:
+            _TOOL_SCOPE.reset(token)
 
     async def _tool_echo(self, tool_input: str) -> str:
         if not tool_input:
@@ -1404,9 +1412,15 @@ class AIService:
             return "Client registry is not configured in this Orty process."
         clients = self.clients_repo.list_clients()
         admins = self.clients_repo.get_admin_clients()
+        scope = _TOOL_SCOPE.get()
+        if scope is not None:
+            clients = [c for c in clients if c["client_id"] == scope]
         if not clients:
             return "No managed clients are currently registered."
-        lines = [f"Managed clients: {len(clients)} total, {len(admins)} admin."]
+        if scope is not None:
+            lines = ["Your client:"]
+        else:
+            lines = [f"Managed clients: {len(clients)} total, {len(admins)} admin."]
         for client in clients[:8]:
             name = client.get("name") or "(unnamed)"
             lines.append(
@@ -1421,7 +1435,7 @@ class AIService:
     async def _tool_bots_overview(self, _: str) -> str:
         if self.bots_repo is None:
             return "Bot registry is not configured in this Orty process."
-        bots = self.bots_repo.list_bots(limit=20)
+        bots = self.bots_repo.list_bots(owner_client_id=_TOOL_SCOPE.get(), limit=20)
         if not bots:
             return "No managed bots are currently registered."
         lines = [f"Managed bots: {len(bots)} recent entries."]
@@ -1434,8 +1448,9 @@ class AIService:
     async def _tool_memory_overview(self, tool_input: str) -> str:
         if self.memory_records_repo is None or self.clients_repo is None:
             return "Structured memory overview is not configured in this Orty process."
+        scope = _TOOL_SCOPE.get()
         requested = tool_input.strip()
-        target_client_id = requested or None
+        target_client_id = scope or requested or None
         if target_client_id is None:
             primary = self.clients_repo.get_primary_client()
             if primary is None:
@@ -1456,7 +1471,7 @@ class AIService:
         configured = self.codey_client is not None
         if self.bug_reports_repo is None:
             return f"Codey configured={configured}. Bug-report repository is unavailable."
-        reports = self.bug_reports_repo.list_reports(limit=10)
+        reports = self.bug_reports_repo.list_reports(client_id=_TOOL_SCOPE.get(), limit=10)
         if not reports:
             return f"Codey configured={configured}. No recent bug reports are tracked."
         lines = [f"Codey configured={configured}. Recent bug reports: {len(reports)}."]
