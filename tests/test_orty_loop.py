@@ -162,16 +162,16 @@ def test_loop_starts_and_stops_cleanly_and_answers_queued_items():
         loop = runtime().orty_loop
         loop.ai_service = ai
         loop.poll_seconds = 0.05
-        runtime().loop_queue.enqueue(source=f"client:{auth_client_id}", kind="ask_orty", payload={"message": "go"})
+        asked = runtime().loop_queue.enqueue(source=f"client:{auth_client_id}", kind="ask_orty", payload={"message": "go"})
         loop.start()
         for _ in range(100):
-            if runtime().loop_queue.counts()["done"]:
+            if runtime().loop_queue.get(asked["item_id"])["status"] == "done":
                 break
             await asyncio.sleep(0.05)
         running = loop.status()["running"]
         await loop.stop()
-        return running, loop.status()["running"]
+        return running, loop.status()["running"], runtime().loop_queue.get(asked["item_id"])["status"]
 
-    running_during, running_after = asyncio.run(scenario())
+    running_during, running_after, asked_status = asyncio.run(scenario())
     assert running_during is True and running_after is False
-    assert runtime().loop_queue.counts()["done"] == 1
+    assert asked_status == "done"

@@ -374,6 +374,36 @@ class SQLiteDB(Database):
                 """
             )
             conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS loop_schedule (
+                    job TEXT PRIMARY KEY,
+                    last_run_at TEXT NOT NULL,
+                    last_result_json TEXT
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS client_notifications (
+                    notification_id TEXT PRIMARY KEY,
+                    client_id TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    body TEXT NOT NULL,
+                    dedupe_key TEXT,
+                    created_at TEXT NOT NULL,
+                    read_at TEXT,
+                    FOREIGN KEY(client_id) REFERENCES clients(client_id)
+                )
+                """
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_client_notifications_client_created ON client_notifications (client_id, created_at)"
+            )
+            conn.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_client_notifications_dedupe ON client_notifications (client_id, dedupe_key) WHERE dedupe_key IS NOT NULL"
+            )
+            conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_memory_records_client_created ON memory_records (client_id, created_at)"
             )
             conn.execute(

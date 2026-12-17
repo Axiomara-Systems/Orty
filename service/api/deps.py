@@ -25,7 +25,9 @@ from service.integrations.codey_client import CodeyClient
 from service.integrations.bug_report_processor import BugReportProcessor
 from service.loop.orty_loop import OrtyLoop
 from service.loop.queue_repo import LoopQueueRepository
-from service.loop.session import LoopSessionStore
+from service.loop.session import LoopScheduleStore, LoopSessionStore
+from service.loop.jobs import BOT_WATCH, BUG_WATCH, MEMORY_UPKEEP, LoopJobs
+from service.loop.notifications import NotificationRepository
 
 
 logger = logging.getLogger("orty.auth")
@@ -49,6 +51,7 @@ class RuntimeContainer:
     codey_bug_processor: BugReportProcessor | None
     loop_queue: LoopQueueRepository
     loop_sessions: LoopSessionStore
+    notifications: NotificationRepository
     orty_loop: OrtyLoop
     transcript_repo: TranscriptRepository
     embedding_indexer: EmbeddingIndexer
@@ -98,7 +101,23 @@ def build_runtime(db_path: str | None = None) -> RuntimeContainer:
 
     loop_queue = LoopQueueRepository(db)
     loop_sessions = LoopSessionStore(db)
+    notifications = NotificationRepository(db)
+    loop_jobs = LoopJobs(
+        queue=loop_queue,
+        clients_repo=clients_repo,
+        memory_records_repo=memory_records_repo,
+        bug_reports_repo=bug_reports_repo,
+        bots_repo=bots_repo,
+        notifications=notifications,
+    )
     orty_loop = OrtyLoop(
+        schedule_store=LoopScheduleStore(db),
+        schedule={
+            MEMORY_UPKEEP: settings.ORTY_LOOP_MEMORY_UPKEEP_SECONDS,
+            BUG_WATCH: settings.ORTY_LOOP_BUG_WATCH_SECONDS,
+            BOT_WATCH: settings.ORTY_LOOP_BOT_WATCH_SECONDS,
+        },
+        handlers=loop_jobs.handlers(),
         queue=loop_queue,
         sessions=loop_sessions,
         clients_repo=clients_repo,
@@ -129,6 +148,7 @@ def build_runtime(db_path: str | None = None) -> RuntimeContainer:
         codey_bug_processor=codey_bug_processor,
         loop_queue=loop_queue,
         loop_sessions=loop_sessions,
+        notifications=notifications,
         orty_loop=orty_loop,
         transcript_repo=TranscriptRepository(db),
         embedding_indexer=embedding_indexer,

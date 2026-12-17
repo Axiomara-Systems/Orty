@@ -9,6 +9,7 @@ from service.api.routes.ui import root_router as ui_root_router
 from service.api.routes.ui import router as ui_router
 from service.api.routes.v1_auth import router as v1_auth_router
 from service.api.routes.v1_ask_orty import router as v1_ask_orty_router
+from service.api.routes.v1_notifications import router as v1_notifications_router
 from service.api.routes.v1_bots import router as v1_bots_router
 from service.api.routes.v1_bug_reports import router as v1_bug_reports_router
 from service.api.routes.v1_bugs_conversational import router as v1_bugs_conv_router
@@ -55,6 +56,7 @@ def create_app() -> FastAPI:
     app.include_router(memory_sync_compat_router)
     app.include_router(v1_bots_router)
     app.include_router(v1_ask_orty_router)
+    app.include_router(v1_notifications_router)
     app.include_router(v1_transcript_router)
     app.include_router(v1_stt_router)
     app.include_router(v1_tts_router)

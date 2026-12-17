@@ -33,3 +33,34 @@ class LoopSessionStore:
             {"at": utc_now_iso(), "origin": origin, "role": role, "text": text[:4000]}
         )
         self.save(identity, session)
+
+
+class LoopScheduleStore:
+    """When each scheduled job last ran, so a restart does not re-run everything at once."""
+
+    def __init__(self, db: Database):
+        self.db = db
+
+    def last_run(self, job: str):
+        from datetime import datetime, timezone
+
+        with self.db.connect() as conn:
+            row = conn.execute("SELECT last_run_at FROM loop_schedule WHERE job = ?", (job,)).fetchone()
+        if not row:
+            return None
+        parsed = datetime.fromisoformat(row["last_run_at"])
+        return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+    def mark_started(self, job: str, when) -> None:
+        with self.db.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO loop_schedule (job, last_run_at) VALUES (?, ?)
+                ON CONFLICT(job) DO UPDATE SET last_run_at = excluded.last_run_at
+                """,
+                (job, when.isoformat()),
+            )
+
+    def record_result(self, job: str, result: dict) -> None:
+        with self.db.connect() as conn:
+            conn.execute("UPDATE loop_schedule SET last_result_json = ? WHERE job = ?", (json.dumps(result), job))

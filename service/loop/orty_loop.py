@@ -9,10 +9,13 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from service.ai import ChatRequestContext
+from service.loop.tools import LoopToolProvider, NullToolProvider
 
 logger = logging.getLogger("orty.loop")
 
 ASK_ORTY = "ask_orty"
+USE_TOOL = "use_tool"
+OWN_SOURCES = ("loop", "operator")  # only Orty himself may have the loop call an outside tool
 MAX_RELEASED_RECORDS = 8
 
 
@@ -26,6 +29,10 @@ class OrtyLoop:
         memory_records_repo,
         ai_service,
         poll_seconds: float = 2.0,
+        schedule_store=None,
+        schedule: dict[str, float] | None = None,
+        handlers: dict | None = None,
+        tool_provider: LoopToolProvider | None = None,
     ):
         self.queue = queue
         self.sessions = sessions
@@ -36,6 +43,10 @@ class OrtyLoop:
         self._task: asyncio.Task | None = None
         self._stop = asyncio.Event()
         self.last_wake: str | None = None
+        self.schedule_store = schedule_store  # remembers when each job last ran, across restarts
+        self.schedule = {kind: float(every) for kind, every in (schedule or {}).items() if float(every) > 0}
+        self.handlers: dict = {ASK_ORTY: self._handle_ask_orty, USE_TOOL: self._handle_use_tool, **(handlers or {})}
+        self.tools: LoopToolProvider = tool_provider or NullToolProvider()
 
     # ---- lifecycle ---------------------------------------------------------------
 
@@ -69,6 +80,7 @@ class OrtyLoop:
         logger.info("loop.started")
         while not self._stop.is_set():
             try:
+                self.enqueue_due_jobs()
                 worked = await self.run_once()
             except Exception:  # the loop must outlive any one bad item
                 logger.exception("loop.iteration_failed")
@@ -89,15 +101,50 @@ class OrtyLoop:
         if item is None:
             return False
         try:
-            if item["kind"] == ASK_ORTY:
-                result = await self._handle_ask_orty(item)
-            else:
+            handler = self.handlers.get(item["kind"])
+            if handler is None:
                 raise ValueError(f"unknown loop item kind: {item['kind']}")
+            result = await handler(item)
             self.queue.complete(item["item_id"], result)
+            if item["kind"] in self.schedule:
+                self.schedule_store.record_result(item["kind"], result)
         except Exception as exc:
             logger.exception("loop.item_failed item=%s kind=%s", item["item_id"], item["kind"])
             self.queue.fail(item["item_id"], f"{type(exc).__name__}: {exc}")
         return True
+
+    # ---- scheduled work ----------------------------------------------------------------
+
+    def enqueue_due_jobs(self, now: datetime | None = None) -> list[str]:
+        """Start any scheduled job whose interval has passed, unless one is already waiting or running."""
+        if not self.schedule or self.schedule_store is None:
+            return []
+        now = now or datetime.now(timezone.utc)
+        started = []
+        for kind, every in self.schedule.items():
+            source = f"loop:{kind}"
+            if self.queue.count_open_for_source(source):
+                continue
+            last = self.schedule_store.last_run(kind)
+            if last is not None and (now - last).total_seconds() < every:
+                continue
+            self.schedule_store.mark_started(kind, now)
+            self.queue.enqueue(source=source, kind=kind, payload={})
+            started.append(kind)
+        return started
+
+    # ---- use_tool (MCP) -----------------------------------------------------------------
+
+    async def _handle_use_tool(self, item: dict) -> dict:
+        if item["source"] not in OWN_SOURCES:
+            raise ValueError("only Orty himself can have the loop call a tool")
+        payload = item["payload"]
+        result = await self.tools.call_tool(
+            str(payload["server"]), str(payload["tool"]), dict(payload.get("arguments") or {})
+        )
+        identity = self.identity()["client_id"]
+        self.sessions.append(identity, origin="loop", role="tool", text=f"{payload['server']}.{payload['tool']} -> {str(result)[:1500]}")
+        return {"result": result}
 
     # ---- ask_orty -----------------------------------------------------------------
 
@@ -187,5 +234,13 @@ class OrtyLoop:
             "running": bool(self._task and not self._task.done()),
             "last_wake": self.last_wake,
             "queue": self.queue.counts(),
+            "schedule": {
+                kind: {
+                    "every_seconds": every,
+                    "last_run": (self.schedule_store.last_run(kind).isoformat() if self.schedule_store and self.schedule_store.last_run(kind) else None),
+                }
+                for kind, every in self.schedule.items()
+            },
+            "tools": self.tools.name,
             "recent_events": events[-10:],
         }

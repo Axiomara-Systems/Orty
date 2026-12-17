@@ -88,3 +88,11 @@ class LoopQueueRepository:
         with self.db.connect() as conn:
             rows = conn.execute("SELECT status, COUNT(*) AS n FROM loop_queue GROUP BY status").fetchall()
         return {status: 0 for status in STATUSES} | {row["status"]: int(row["n"]) for row in rows}
+
+    def prune_finished(self, older_than_iso: str) -> int:
+        """Housekeeping: finished items older than the cutoff are no longer needed."""
+        with self.db.connect() as conn:
+            result = conn.execute(
+                "DELETE FROM loop_queue WHERE status IN ('done', 'failed') AND completed_at < ?", (older_than_iso,)
+            )
+            return result.rowcount
