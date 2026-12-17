@@ -249,7 +249,8 @@ def test_admin_chat_sees_client_activity_counts_but_never_content():
     ]).json()["accepted"] == 3
 
     ai = app.state.runtime.ai_service
-    admin_prompt = ai._build_system_prompt(ChatRequestContext(channel="orty_web_ui"))
+    admin_prompt = ai._build_system_prompt(ChatRequestContext(
+        channel="orty_web_ui", current_client={"client_id": "admin", "name": "root", "is_admin": True}))
     assert "Client activity (counts only" in admin_prompt
     line = next(l for l in admin_prompt.splitlines() if l.strip().startswith("- watched-phone:"))
     assert "2 turns in 1 conversation(s)" in line and "2 in the last 24h" in line
@@ -261,5 +262,39 @@ def test_admin_chat_sees_client_activity_counts_but_never_content():
     assert "Client activity" not in client_prompt and "watched-phone" not in client_prompt.split("Live server awareness")[0]
 
     # the explicit tool shows counts too
-    overview = asyncio.run(ai._tool_clients_overview(""))
+    overview = asyncio.run(ai._tool_clients_overview(""))  # the tool body; access is checked before it runs
     assert "watched-phone" in overview and "2 turns" in overview and secret not in overview
+
+
+def test_clients_overview_is_an_admin_tool_and_the_admin_chat_is_an_admin_client(monkeypatch):
+    runtime = app.state.runtime
+    other = make_client("ordinary-phone")
+    asked = lambda auth, text: request("POST", "/chat", json={"message": text, "persist": False}, headers=auth).json()["reply"]
+
+    # an ordinary client cannot use it, however it asks
+    assert "for the Orty admin only" in asked(other, "/tool clients_overview")
+    assert "ordinary-phone" not in asked(other, "/tool clients_overview")
+
+    # the shared secret authenticates as the primary client, which is an admin
+    admin_secret = {"x-orty-secret": settings.ORTY_SHARED_SECRET}
+    reply = asked(admin_secret, "/tool clients_overview")
+    assert "Managed clients:" in reply and "ordinary-phone" in reply
+
+    # the web UI admin chat runs as the primary client, and the server records that client as an admin
+    captured = {}
+
+    async def fake_generate(message, history=None, request_context=None):
+        captured["ctx"] = request_context
+        return "ok"
+
+    monkeypatch.setattr(runtime.ai_service, "generate", fake_generate)
+    monkeypatch.setattr(settings, "ORTY_UI_ADMIN_SECRET", "ui-admin-secret")
+    from tests.test_api import _ui_admin_headers
+    assert request("POST", "/ui/chat", json={"message": "hi"}, headers=_ui_admin_headers(monkeypatch)).status_code == 200
+    ui_client = captured["ctx"].current_client
+    assert ui_client["is_primary"] and runtime.clients_repo.is_admin(ui_client["client_id"])
+    assert request("POST", "/ui/chat", json={"message": "hi"}).status_code == 401
+    # a client cannot make itself the admin chat by naming the channel: /chat is always the api channel
+    from service.ai import ChatRequestContext
+    forged = ChatRequestContext(channel="orty_web_ui", current_client={"client_id": "x", "name": "x", "is_admin": False})
+    assert "Client activity" not in runtime.ai_service._build_system_prompt(forged)

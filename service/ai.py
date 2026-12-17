@@ -91,6 +91,10 @@ class GenerationResult(TypedDict):
     tool_call_metadata: NotRequired[list[dict[str, Any]]]
 
 
+# Tools that show other clients' state; only a request from an admin client may run them.
+ADMIN_ONLY_TOOLS = frozenset({"clients_overview"})
+
+
 @dataclass(frozen=True)
 class ChatRequestContext:
     channel: str = "api"
@@ -952,6 +956,12 @@ class AIService:
 
         return chr(10).join(lines).strip()
 
+    @staticmethod
+    def _is_admin_context(request_context: ChatRequestContext | None) -> bool:
+        """True only when the request was made by a client the server itself knows to be an admin."""
+        client = request_context.current_client if request_context else None
+        return bool(client) and client.get("is_admin") is True
+
     def _client_activity_lines(self, clients: list[dict]) -> list[str]:
         """One line per client with how much it has said and when. Counts only: what was said is private to the client."""
         if self.transcript_repo is None:
@@ -1019,7 +1029,11 @@ class AIService:
                 )
                 lines.append(f"- Client sample: {sample_clients}.")
                 lines.append(f"- Admin-capable clients: {len(admins)}.")
-                if request_context is not None and request_context.channel == "orty_web_ui":
+                if (
+                    request_context is not None
+                    and request_context.channel == "orty_web_ui"
+                    and self._is_admin_context(request_context)
+                ):
                     activity_lines = self._client_activity_lines(clients)
                     if activity_lines:
                         lines.append("- Client activity (counts only; conversation content is private to each client):")
@@ -1360,6 +1374,9 @@ class AIService:
                 f"Tool input exceeds {TOOL_INPUT_MAX_LENGTH} characters. "
                 "Please provide a shorter input."
             )
+
+        if tool_name in ADMIN_ONLY_TOOLS and not self._is_admin_context(request_context):
+            return f"The {tool_name} tool is for the Orty admin only."
 
         tool = self._tools.get(tool_name)
         if tool is None:
