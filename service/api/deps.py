@@ -93,6 +93,7 @@ def build_runtime(db_path: str | None = None) -> RuntimeContainer:
         memory_records_repo=memory_records_repo,
         codey_client=codey_client,
         codey_bug_processor=codey_bug_processor,
+        transcript_repo=TranscriptRepository(db),
     )
 
     loop_queue = LoopQueueRepository(db)

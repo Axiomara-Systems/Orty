@@ -234,3 +234,32 @@ def test_only_a_search_orty_ran_himself_is_recorded():
     # tool rows are not fed back to the model as history
     history = app.state.runtime.memory_store.get_recent_messages("s1", limit=10)
     assert all(m["role"] in ("user", "assistant") for m in history)
+
+
+def test_admin_chat_sees_client_activity_counts_but_never_content():
+    from service.ai import ChatRequestContext
+
+    auth = make_client("watched-phone")
+    secret = "my private sentence about the dentist"
+    now = int(time.time() * 1000)
+    assert upload(auth, [
+        {"turn_id": "act1", "conversation_id": "main", "role": "user", "content": secret, "occurred_at": now - 5000},
+        {"turn_id": "act1", "conversation_id": "main", "role": "assistant", "content": "noted", "occurred_at": now - 4000},
+        {"turn_id": "act2", "conversation_id": "main", "role": "user", "content": "second", "occurred_at": now - 3000},
+    ]).json()["accepted"] == 3
+
+    ai = app.state.runtime.ai_service
+    admin_prompt = ai._build_system_prompt(ChatRequestContext(channel="orty_web_ui"))
+    assert "Client activity (counts only" in admin_prompt
+    line = next(l for l in admin_prompt.splitlines() if l.strip().startswith("- watched-phone:"))
+    assert "2 turns in 1 conversation(s)" in line and "2 in the last 24h" in line
+    assert secret not in admin_prompt and "second" not in admin_prompt
+
+    # a client's own chat does not get the other clients' activity
+    client_prompt = ai._build_system_prompt(ChatRequestContext(
+        channel="api", client_system_prompt="You are Jane.", assistant_name="Jane"))
+    assert "Client activity" not in client_prompt and "watched-phone" not in client_prompt.split("Live server awareness")[0]
+
+    # the explicit tool shows counts too
+    overview = asyncio.run(ai._tool_clients_overview(""))
+    assert "watched-phone" in overview and "2 turns" in overview and secret not in overview

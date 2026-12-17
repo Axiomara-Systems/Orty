@@ -105,6 +105,37 @@ class TranscriptRepository:
                 accepted += 1
         return {"accepted": accepted, "duplicates": duplicates, "rejected": rejected}
 
+    def activity(self) -> dict[str, dict]:
+        """Counts only, per client: how much has been said and when. Never any content, so the admin chat
+        can see that a client is active without reading what it said."""
+        now = now_ms()
+        day, week = now - 86_400_000, now - 7 * 86_400_000
+        with self.db.connect() as conn:
+            rows = conn.execute(
+                "SELECT client_id, COUNT(DISTINCT turn_id) AS turns, COUNT(DISTINCT conversation_id) AS conversations, "
+                "MIN(occurred_at) AS first_at, MAX(occurred_at) AS last_at "
+                "FROM messages WHERE client_id IS NOT NULL AND role IN ('user', 'assistant') GROUP BY client_id"
+            ).fetchall()
+            recent = {
+                (r["client_id"], r["span"]): r["turns"]
+                for r in conn.execute(
+                    "SELECT client_id, 'day' AS span, COUNT(DISTINCT turn_id) AS turns FROM messages "
+                    "WHERE client_id IS NOT NULL AND role IN ('user', 'assistant') AND occurred_at >= ? GROUP BY client_id "
+                    "UNION ALL SELECT client_id, 'week', COUNT(DISTINCT turn_id) FROM messages "
+                    "WHERE client_id IS NOT NULL AND role IN ('user', 'assistant') AND occurred_at >= ? GROUP BY client_id",
+                    (day, week),
+                ).fetchall()
+            }
+        return {
+            r["client_id"]: {
+                "turns": r["turns"], "conversations": r["conversations"],
+                "first_at": r["first_at"], "last_at": r["last_at"],
+                "turns_24h": recent.get((r["client_id"], "day"), 0),
+                "turns_7d": recent.get((r["client_id"], "week"), 0),
+            }
+            for r in rows
+        }
+
     # ---- reading ---------------------------------------------------------------------
 
     @staticmethod

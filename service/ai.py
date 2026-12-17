@@ -115,7 +115,9 @@ class AIService:
         memory_records_repo=None,
         codey_client=None,
         codey_bug_processor=None,
+        transcript_repo=None,
     ):
+        self.transcript_repo = transcript_repo
         self.clients_repo = clients_repo
         self.bots_repo = bots_repo
         self.bug_reports_repo = bug_reports_repo
@@ -950,6 +952,28 @@ class AIService:
 
         return chr(10).join(lines).strip()
 
+    def _client_activity_lines(self, clients: list[dict]) -> list[str]:
+        """One line per client with how much it has said and when. Counts only: what was said is private to the client."""
+        if self.transcript_repo is None:
+            return []
+        try:
+            activity = self.transcript_repo.activity()
+        except Exception as exc:
+            return [f"- Client activity unavailable: {exc}."]
+        lines: list[str] = []
+        for client in clients[:12]:
+            name = client.get("name") or client["client_id"][:8]
+            seen = activity.get(client["client_id"])
+            if not seen:
+                lines.append(f"  - {name}: no transcript yet.")
+                continue
+            last = datetime.fromtimestamp(seen["last_at"] / 1000, timezone.utc).replace(microsecond=0).isoformat()
+            lines.append(
+                f"  - {name}: {seen['turns']} turns in {seen['conversations']} conversation(s), "
+                f"{seen['turns_24h']} in the last 24h, {seen['turns_7d']} in the last 7 days, last turn {last}."
+            )
+        return lines
+
     def _build_runtime_awareness_lines(
         self,
         request_context: ChatRequestContext | None,
@@ -995,6 +1019,11 @@ class AIService:
                 )
                 lines.append(f"- Client sample: {sample_clients}.")
                 lines.append(f"- Admin-capable clients: {len(admins)}.")
+                if request_context is not None and request_context.channel == "orty_web_ui":
+                    activity_lines = self._client_activity_lines(clients)
+                    if activity_lines:
+                        lines.append("- Client activity (counts only; conversation content is private to each client):")
+                        lines.extend(activity_lines)
             except Exception as exc:
                 lines.append(f"- Client registry awareness unavailable: {exc}.")
 
@@ -1366,6 +1395,10 @@ class AIService:
             lines.append(
                 f"- {name} [{client['client_id'][:8]}] primary={bool(client.get('is_primary'))} admin={bool(client.get('is_admin'))} last_seen={client.get('last_seen_at') or 'never'}"
             )
+        activity_lines = self._client_activity_lines(clients[:8])
+        if activity_lines:
+            lines.append("Client activity (counts only):")
+            lines.extend(activity_lines)
         return "\n".join(lines)
 
     async def _tool_bots_overview(self, _: str) -> str:
