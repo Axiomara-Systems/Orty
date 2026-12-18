@@ -43,6 +43,7 @@ class TaskPhase(Enum):
 # Codey's fix verdicts that mean "no proof", as opposed to "the fix broke something".
 UNPROVEN_VERDICTS = {"unproven", "no_regression"}
 UNPROVEN_STATUS = "fix_unproven"
+NO_FIX_STATUS = "fix_not_found"
 
 
 class BugReportProcessor:
@@ -160,6 +161,7 @@ class BugReportProcessor:
         logger.info(f"Phase 3-5: ITERATIVE FIX - Up to {max_attempts} attempts for {report_id}")
 
         last_verdict = ""
+        reached_verification = False
         for attempt in range(1, max_attempts + 1):
             logger.info(f"=== Fix Attempt {attempt}/{max_attempts} for {report_id} ===")
 
@@ -213,6 +215,7 @@ class BugReportProcessor:
                 self._update_bug_status(report_id, "triaged", task_id)
                 continue
 
+            reached_verification = True
             self._update_bug_status(report_id, "executing", task_id)
 
             # Run verification
@@ -240,7 +243,13 @@ class BugReportProcessor:
         # All attempts failed
         logger.error(f"✗ All {max_attempts} attempts failed for {report_id}")
         # A fix Codey could not prove is not the same as a fix that broke something: say which.
-        self._update_bug_status(report_id, UNPROVEN_STATUS if last_verdict in UNPROVEN_VERDICTS else "fix_verification_failed", task_id)
+        if last_verdict in UNPROVEN_VERDICTS:
+            final_status = UNPROVEN_STATUS
+        elif not reached_verification:
+            final_status = NO_FIX_STATUS   # no attempt produced a change that could even be applied and checked
+        else:
+            final_status = "fix_verification_failed"
+        self._update_bug_status(report_id, final_status, task_id)
         return {
             "report_id": report_id,
             "task_id": task_id,

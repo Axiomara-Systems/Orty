@@ -73,3 +73,17 @@ def test_the_repo_records_delivery_inside_metadata(tmp_path):
     assert got["metadata"]["a"] == "1"
     assert got["metadata"]["delivery"]["pr_url"] == "https://x/pull/1"
     repo.set_delivery("missing-id", {"ok": False})   # an unknown report is ignored, not an error
+
+
+def test_a_lifecycle_where_no_attempt_yields_a_patch_ends_as_fix_not_found():
+    statuses = []
+    p = object.__new__(BugReportProcessor)
+    p.require_approval_for_high_risk = True
+    p.codey_client = type("C", (), {"execute_tracing": lambda self, *a: Response()})()
+    p._update_bug_status = lambda report_id, status, task_id: statuses.append(status)
+    p._poll_for_triage = lambda task_id: {"confidence": 0.9}
+    p._request_fix_plan = lambda task_id, attempt=1, triage=None: {"patches": []}   # Codey refused every invented patch
+    out = p.process_bug_lifecycle("r1", "t", "s", "d", "c", task_id="task1")
+    assert out["success"] is False
+    assert statuses[-1] == "fix_not_found"
+    assert "needs a developer" in bug_notice(report("fix_not_found"))[0]

@@ -28,6 +28,7 @@ UNSUBMITTED_AFTER = timedelta(hours=1)
 BUG_NOTICES = {
     "fixed_verified": ("Your bug report was fixed", "The fix for '{title}' passed its tests and is ready for review."),
     "fix_verification_failed": ("Your bug report could not be fixed yet", "The attempts to fix '{title}' broke other tests or did not run, so no fix was accepted."),
+    "fix_not_found": ("Your bug report needs a developer", "Codey could not produce a change for '{title}' that it could apply and check, so nothing was changed. It is left for a person to look at."),
     "fix_unproven": ("Your bug report has a possible fix that is not proven", "A change for '{title}' was written, but no test showed the bug itself, so it has not been accepted."),
     "waiting_user_approval": ("Your bug report needs your approval", "A plan for '{title}' is ready and is waiting for your approval."),
 }
