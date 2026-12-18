@@ -3,6 +3,7 @@
 This module provides HTTP client for Orty to submit bug reports to Codey's task API.
 """
 
+import os
 import json
 from dataclasses import dataclass
 from typing import Any
@@ -162,16 +163,19 @@ class CodeyClient:
         """
         return self._post(f"/tasks/{task_id}/execute", {"patches": patches})
 
-    def verify_task(self, task_id: str) -> CodeyTaskResponse:
-        """Run verification tests.
+    def verify_task(self, task_id: str, method: str | None = None) -> CodeyTaskResponse:
+        """Ask Codey to verify the fix.
 
-        Args:
-            task_id: Task identifier
-
-        Returns:
-            CodeyTaskResponse with verification results or error
+        The default method ("fix") lets Codey decide how to judge it: his own before/after test comparison, ending in a
+        verdict.  ORTY_CODEY_VERIFY_METHOD=test keeps the old behaviour (run `python -m pytest -q` in the fixed clone),
+        which is what a Codey server without the fix method understands.
         """
-        return self._post(f"/tasks/{task_id}/verify", {"command_type": "test", "command": "python -m pytest -q"})
+        chosen = (method or os.getenv("ORTY_CODEY_VERIFY_METHOD") or "fix").strip().lower()
+        if chosen == "test":
+            body = {"command_type": "test", "command": "python -m pytest -q"}
+        else:
+            body = {"command_type": "fix", "command": ""}
+        return self._post(f"/tasks/{task_id}/verify", body)
 
     def approve_plan(self, task_id: str, approved_by: str = "orty_supervisor") -> CodeyTaskResponse:
         """Approve a fix plan for a task.

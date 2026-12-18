@@ -39,6 +39,12 @@ class TaskPhase(Enum):
     FAILED = "failed"  # All attempts failed
 
 
+
+# Codey's fix verdicts that mean "no proof", as opposed to "the fix broke something".
+UNPROVEN_VERDICTS = {"unproven", "no_regression"}
+UNPROVEN_STATUS = "fix_unproven"
+
+
 class BugReportProcessor:
     """Process bug reports with iterative fix attempts.
 
@@ -153,6 +159,7 @@ class BugReportProcessor:
         # Phase 3-5: ITERATIVE FIX ATTEMPTS
         logger.info(f"Phase 3-5: ITERATIVE FIX - Up to {max_attempts} attempts for {report_id}")
 
+        last_verdict = ""
         for attempt in range(1, max_attempts + 1):
             logger.info(f"=== Fix Attempt {attempt}/{max_attempts} for {report_id} ===")
 
@@ -216,6 +223,7 @@ class BugReportProcessor:
                 # SUCCESS! Tests passed (GREEN)
                 logger.info(f"✓ Attempt {attempt} PASSED verification (GREEN)!")
                 self._update_bug_status(report_id, "fixed_verified", task_id)
+                self._record_delivery(report_id, task_id)
                 return {
                     "report_id": report_id,
                     "task_id": task_id,
@@ -225,12 +233,14 @@ class BugReportProcessor:
                 }
             else:
                 # FAILED (RED) - try different approach
-                logger.warning(f"✗ Attempt {attempt} FAILED verification (RED), trying different approach")
+                last_verdict = (verification_result or {}).get("verdict", "")
+                logger.warning(f"✗ Attempt {attempt} FAILED verification ({last_verdict or 'RED'}), trying different approach")
                 self._update_bug_status(report_id, "verification_failed_retry", task_id)
 
         # All attempts failed
         logger.error(f"✗ All {max_attempts} attempts failed for {report_id}")
-        self._update_bug_status(report_id, "fix_verification_failed", task_id)
+        # A fix Codey could not prove is not the same as a fix that broke something: say which.
+        self._update_bug_status(report_id, UNPROVEN_STATUS if last_verdict in UNPROVEN_VERDICTS else "fix_verification_failed", task_id)
         return {
             "report_id": report_id,
             "task_id": task_id,
@@ -411,10 +421,10 @@ class BugReportProcessor:
             # Codey answers with a verification artifact: payload.result holds the outcome.
             outcome = self._artifact_result(response.result or {})
             if outcome.get("ok"):
-                return {"passed": True}
+                return {"passed": True, "verdict": outcome.get("verdict", "verified")}
             if outcome:
                 reason = outcome.get("error") or f"exit code {outcome.get('exit_code')}"
-                return {"passed": False, "reason": str(reason)}
+                return {"passed": False, "verdict": outcome.get("verdict", ""), "reason": str(reason)}
 
         logger.warning(f"Verification failed for {task_id}: {response.error or response.detail}")
         return {"passed": False, "reason": response.error or response.detail or "unknown"}
@@ -429,6 +439,20 @@ class BugReportProcessor:
             return payload["result"]
         result = artifact.get("result")
         return result if isinstance(result, dict) else {}
+
+    def _record_delivery(self, report_id: str, task_id: str) -> None:
+        """Remember where Codey put a verified fix (the pull request), so the reporter can be told."""
+        if not self.bug_reports_repo or not hasattr(self.bug_reports_repo, "set_delivery"):
+            return
+        try:
+            response = self.codey_client.get_artifact(task_id, "delivery")
+            payload = (response.result or {}).get("payload", {}) if response.ok else {}
+        except Exception as exc:  # telling the reporter is a courtesy; it must never undo a verified fix
+            logger.warning(f"Could not read delivery for {task_id}: {exc}")
+            return
+        if payload:
+            keep = {k: payload.get(k, "") for k in ("ok", "branch", "pr_url", "pr_error", "error", "bundle")}
+            self.bug_reports_repo.set_delivery(report_id, keep)
 
     def _update_bug_status(self, report_id: str, status: str, codey_task_id: str | None) -> None:
         """Update bug report status in database."""

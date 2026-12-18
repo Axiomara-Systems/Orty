@@ -27,9 +27,28 @@ UNSUBMITTED_AFTER = timedelta(hours=1)
 # What the reporter is told when Codey's work on their bug reaches a point they care about.
 BUG_NOTICES = {
     "fixed_verified": ("Your bug report was fixed", "The fix for '{title}' passed its tests and is ready for review."),
-    "fix_verification_failed": ("Your bug report could not be fixed yet", "The attempts to fix '{title}' did not pass their tests."),
+    "fix_verification_failed": ("Your bug report could not be fixed yet", "The attempts to fix '{title}' broke other tests or did not run, so no fix was accepted."),
+    "fix_unproven": ("Your bug report has a possible fix that is not proven", "A change for '{title}' was written, but no test showed the bug itself, so it has not been accepted."),
     "waiting_user_approval": ("Your bug report needs your approval", "A plan for '{title}' is ready and is waiting for your approval."),
 }
+
+
+def bug_notice(report: dict) -> tuple[str, str] | None:
+    """(title, body) the reporter should be told for this report's status, or None."""
+    status = report.get("status")
+    if status not in BUG_NOTICES:
+        return None
+    title, body = BUG_NOTICES[status]
+    body = body.format(title=report["title"])
+    if status == "fixed_verified":
+        delivery = (report.get("metadata") or {}).get("delivery") or {}
+        if delivery.get("pr_url"):
+            body = f"The fix for '{report['title']}' passed verification. Pull request: {delivery['pr_url']}"
+        elif delivery.get("ok"):
+            body = f"The fix for '{report['title']}' passed verification and is on the branch {delivery.get('branch', '')}, with no pull request yet."
+        elif delivery:
+            body = f"The fix for '{report['title']}' passed verification but could not be delivered to the project yet."
+    return title, body
 
 
 def _as_epoch_ms(value: int) -> int:
@@ -146,13 +165,14 @@ class LoopJobs:
         now = datetime.now(timezone.utc)
         for report in self.bug_reports_repo.list_reports(limit=BUG_SCAN_LIMIT):
             status = report.get("status")
-            if status in BUG_NOTICES:
-                title, body = BUG_NOTICES[status]
+            notice = bug_notice(report)
+            if notice:
+                title, body = notice
                 if self.request_notification(
                     client_id=report["client_id"],
                     kind="bug_report",
                     title=title,
-                    body=body.format(title=report["title"]),
+                    body=body,
                     dedupe_key=f"bug:{report['report_id']}:{status}",
                 ):
                     notified += 1
