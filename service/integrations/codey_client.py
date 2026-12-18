@@ -117,12 +117,12 @@ class CodeyClient:
         """
         return self._post(f"/tasks/{task_id}/approve", {"approved_by": approved_by})
 
-    def plan_task(self, task_id: str, timeout_seconds: float = 600.0) -> CodeyTaskResponse:
+    def plan_task(self, task_id: str, timeout_seconds: float = 2700.0) -> CodeyTaskResponse:
         """Request fix plan generation.
 
         Args:
             task_id: Task identifier
-            timeout_seconds: Timeout for plan generation (default 600s for LLM)
+            timeout_seconds: Timeout for plan generation (default 45 min: Codey plans by running an agent that compiles)
 
         Returns:
             CodeyTaskResponse or error
@@ -161,7 +161,7 @@ class CodeyClient:
         Returns:
             CodeyTaskResponse or error
         """
-        return self._post(f"/tasks/{task_id}/execute", {"patches": patches})
+        return self._post(f"/tasks/{task_id}/execute", {"patches": patches}, timeout_seconds=900.0)
 
     def verify_task(self, task_id: str, method: str | None = None) -> CodeyTaskResponse:
         """Ask Codey to verify the fix.
@@ -175,7 +175,7 @@ class CodeyClient:
             body = {"command_type": "test", "command": "python -m pytest -q"}
         else:
             body = {"command_type": "fix", "command": ""}
-        return self._post(f"/tasks/{task_id}/verify", body)
+        return self._post(f"/tasks/{task_id}/verify", body, timeout_seconds=3600.0)  # Gradle compiles and test runs
 
     def approve_plan(self, task_id: str, approved_by: str = "orty_supervisor") -> CodeyTaskResponse:
         """Approve a fix plan for a task.
