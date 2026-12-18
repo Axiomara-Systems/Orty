@@ -275,7 +275,7 @@ Orty now has a deployment profile intended for the first Cloud Run cutover of th
 - Keep Codey and supervisor-style bot orchestration on separate infrastructure for now.
 - This phase does **not** solve durable storage yet. `SQLITE_PATH` still points to SQLite, so a plain Cloud Run deploy should be treated as staging or smoke infrastructure until storage is migrated off the container filesystem.
 
-For public model delivery, configure `ORTY_MODEL_PUBLIC_URL_TEMPLATE` to point at the external host that actually serves the LiteRT/TFLite model bytes. The `/v1/admin/models/download-link` endpoint is public and returns that URL, and Alfred downloads directly from that host so Cloud Run never proxies the model file.
+For model delivery, Alfred calls `/v1/models/download-link` with the selected LiteRT-LM model id. Orty returns a direct external download URL and never proxies model bytes; for gated Hugging Face `litert-community/Gemma3-1B-IT` artifacts, Cloud Run resolves the short-lived URL using a server-side `ORTY_HUGGINGFACE_TOKEN`. The legacy `/v1/admin/models/download-link` route remains available as a compatibility alias.
 
 See `docs/cloud-run-phase1.md` for the rollout order and `scripts/deploy_cloud_run_phase1.sh` for a starting deploy command.
 

@@ -3,6 +3,7 @@
 This module provides HTTP client for Orty to submit bug reports to Codey's task API.
 """
 
+import os
 import json
 from dataclasses import dataclass
 from typing import Any
@@ -85,59 +86,16 @@ class CodeyClient:
         return self._post("/tasks", payload)
 
     def get_task(self, task_id: str) -> CodeyTaskResponse:
-        """Get task details by ID.
+        """Get task details by ID over Codey's HTTP API.
 
-        Reads directly from Codey's task storage for efficiency.
-
-        Args:
-            task_id: Task identifier
-
-        Returns:
-            CodeyTaskResponse with task details or error
+        Codey runs as its own user with its own data folder, so its files are not
+        read directly; the API is the contract.
         """
-        import json
-        from pathlib import Path
-
-        # Read task directly from Codey's storage
-        task_file = Path(f"/home/ortluk/ortluk-hub/Codey/data/tasks/{task_id}/task.json")
-
-        if not task_file.exists():
-            return CodeyTaskResponse(ok=False, error="Task not found")
-
-        try:
-            with open(task_file) as f:
-                task_data = json.load(f)
-            return CodeyTaskResponse(ok=True, task=task_data)
-        except Exception as e:
-            return CodeyTaskResponse(ok=False, error=str(e))
+        return self._get(f"/tasks/{task_id}")
 
     def get_artifact(self, task_id: str, artifact_type: str) -> CodeyTaskResponse:
-        """Get task artifact by type.
-
-        Reads directly from Codey's artifact storage.
-
-        Args:
-            task_id: Task identifier
-            artifact_type: Artifact type (e.g., "bug_triage", "fix_plan")
-
-        Returns:
-            CodeyTaskResponse with artifact or error
-        """
-        import json
-        from pathlib import Path
-
-        # Read artifact directly from Codey's storage
-        artifact_file = Path(f"/home/ortluk/ortluk-hub/Codey/data/tasks/{task_id}/artifacts/{artifact_type}.json")
-
-        if not artifact_file.exists():
-            return CodeyTaskResponse(ok=False, error="Artifact not found")
-
-        try:
-            with open(artifact_file) as f:
-                artifact_data = json.load(f)
-            return CodeyTaskResponse(ok=True, artifact=artifact_data)
-        except Exception as e:
-            return CodeyTaskResponse(ok=False, error=str(e))
+        """Get a task artifact by type (for example "bug_triage" or "fix_plan")."""
+        return self._get(f"/tasks/{task_id}/artifacts/{artifact_type}")
 
     def list_events(self, task_id: str, limit: int = 100) -> CodeyTaskResponse:
         """List task events."""
@@ -159,12 +117,12 @@ class CodeyClient:
         """
         return self._post(f"/tasks/{task_id}/approve", {"approved_by": approved_by})
 
-    def plan_task(self, task_id: str, timeout_seconds: float = 600.0) -> CodeyTaskResponse:
+    def plan_task(self, task_id: str, timeout_seconds: float = 2700.0) -> CodeyTaskResponse:
         """Request fix plan generation.
 
         Args:
             task_id: Task identifier
-            timeout_seconds: Timeout for plan generation (default 600s for LLM)
+            timeout_seconds: Timeout for plan generation (default 45 min: Codey plans by running an agent that compiles)
 
         Returns:
             CodeyTaskResponse or error
@@ -187,8 +145,7 @@ class CodeyClient:
         Returns:
             CodeyTaskResponse with tracing results or error
         """
-        # For now, use triage endpoint - tracing is part of triage
-        return self._post(f"/tasks/{task_id}/triage", {})
+        return self._post(f"/tasks/{task_id}/trace", {})
 
     def execute_task(
         self,
@@ -204,18 +161,21 @@ class CodeyClient:
         Returns:
             CodeyTaskResponse or error
         """
-        return self._post(f"/tasks/{task_id}/execute", {"patches": patches})
+        return self._post(f"/tasks/{task_id}/execute", {"patches": patches}, timeout_seconds=900.0)
 
-    def verify_task(self, task_id: str) -> CodeyTaskResponse:
-        """Run verification tests.
+    def verify_task(self, task_id: str, method: str | None = None) -> CodeyTaskResponse:
+        """Ask Codey to verify the fix.
 
-        Args:
-            task_id: Task identifier
-
-        Returns:
-            CodeyTaskResponse with verification results or error
+        The default method ("fix") lets Codey decide how to judge it: his own before/after test comparison, ending in a
+        verdict.  ORTY_CODEY_VERIFY_METHOD=test keeps the old behaviour (run `python -m pytest -q` in the fixed clone),
+        which is what a Codey server without the fix method understands.
         """
-        return self._post(f"/tasks/{task_id}/verify", {"command_type": "test", "command": "pytest -q"})
+        chosen = (method or os.getenv("ORTY_CODEY_VERIFY_METHOD") or "fix").strip().lower()
+        if chosen == "test":
+            body = {"command_type": "test", "command": "python -m pytest -q"}
+        else:
+            body = {"command_type": "fix", "command": ""}
+        return self._post(f"/tasks/{task_id}/verify", body, timeout_seconds=3600.0)  # Gradle compiles and test runs
 
     def approve_plan(self, task_id: str, approved_by: str = "orty_supervisor") -> CodeyTaskResponse:
         """Approve a fix plan for a task.

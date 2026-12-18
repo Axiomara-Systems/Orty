@@ -85,6 +85,7 @@ class ClientsRepository:
         *,
         preferences: dict | None = None,
         is_primary: bool = False,
+        is_admin: bool = False,
     ) -> dict:
         client_id = str(uuid4())
         raw_token = secrets.token_urlsafe(32)
@@ -97,10 +98,10 @@ class ClientsRepository:
                 conn.execute("UPDATE clients SET is_primary = ? WHERE is_primary = ?", (False, True))
             conn.execute(
                 """
-                INSERT INTO clients (client_id, name, token_hash, preferences_json, is_primary, created_at)
-                VALUES (?, ?, ?, ?, ?, ?)
+                INSERT INTO clients (client_id, name, token_hash, preferences_json, is_primary, is_admin, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
-                (client_id, name, token_hash, preferences_json, bool(is_primary), created_at),
+                (client_id, name, token_hash, preferences_json, bool(is_primary), bool(is_admin), created_at),
             )
 
         return {
@@ -109,6 +110,7 @@ class ClientsRepository:
             "name": name,
             "preferences": preferences or {},
             "is_primary": is_primary,
+            "is_admin": is_admin,
             "access_tier": "free",
             "lifecycle_status": "active",
             "revoked_at": None,
@@ -125,6 +127,14 @@ class ClientsRepository:
         merged_preferences.setdefault('client_family', 'alfred')
         merged_preferences.setdefault('registration_source', 'alfred-client-key')
         return self.create_client(name=name, preferences=merged_preferences)
+
+    def set_admin_status(self, client_id: str, is_admin: bool = True) -> dict | None:
+        with self.db.connect() as conn:
+            conn.execute(
+                "UPDATE clients SET is_admin = ? WHERE client_id = ?",
+                (bool(is_admin), client_id),
+            )
+        return self.get_client(client_id)
 
 
     def list_clients(self) -> list[dict]:

@@ -27,6 +27,11 @@ class ChatRequest(BaseModel):
     history_limit: int = Field(default=10, ge=1, le=50)
     reset_conversation: bool = False
     persist: bool = True
+    turn_id: str | None = Field(default=None, min_length=1, max_length=100)
+    occurred_at: int | None = Field(default=None, ge=0)
+    # What the user actually said, when `message` is a prompt built around it (for example web findings
+    # wrapped around the question). This is what the transcript keeps.
+    transcript_message: str | None = Field(default=None, min_length=1, max_length=8000)
     client: str | None = Field(default=None, min_length=1, max_length=120)
     assistant_name: str | None = Field(default=None, min_length=1, max_length=120)
     personality_preset: str | None = Field(default=None, min_length=1, max_length=80)
@@ -243,6 +248,8 @@ class ModelDownloadLinkResponse(BaseModel):
     model_id: str
     download_url: str
     filename: str | None = None
+    sha256: str | None = None
+    size_bytes: int | None = None
 
 
 class MemoryRecordCreateRequest(BaseModel):

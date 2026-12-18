@@ -1,11 +1,14 @@
 import hashlib
 import hmac
+from dataclasses import dataclass
 import json
 import logging
 import uuid
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
+import httpx
 from fastapi import APIRouter, File, Form, Header, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse
 
@@ -22,10 +25,19 @@ logger = logging.getLogger("orty.models")
 router = APIRouter(prefix="/v1/models", tags=["v1-models"])
 admin_router = APIRouter(prefix="/v1/admin/models", tags=["v1-models"])
 
+ALLOWED_HUGGINGFACE_REPOS = {"litert-community/Gemma3-1B-IT"}
 ALLOWED_MODEL_SUFFIXES = (".task", ".litertlm", ".tflite", ".gguf")
+MAX_MODEL_ID_LENGTH = 512
 REGISTRY_FILENAME = "registry.json"
 UPLOAD_CHUNK_SIZE = 1024 * 1024
 MODEL_SETTING_PUBLIC_URL_TEMPLATE = "public_url_template"
+
+
+@dataclass(frozen=True)
+class PublicDownloadReference:
+    download_url: str
+    sha256: str | None = None
+    size_bytes: int | None = None
 
 
 def _model_root() -> Path:
@@ -47,18 +59,36 @@ def _has_allowed_model_suffix(model_id: str) -> bool:
     return any(model_id.endswith(suffix) for suffix in ALLOWED_MODEL_SUFFIXES)
 
 
+def _model_filename(model_id: str) -> str:
+    return model_id.rsplit("/", 1)[-1]
+
+
 def _is_valid_model_id(model_id: str) -> bool:
     candidate = model_id.strip()
-    return bool(
-        candidate
-        and _has_allowed_model_suffix(candidate)
-        and len(candidate) <= 255
-        and candidate == Path(candidate).name
-        and "/" not in candidate
-        and "\\" not in candidate
-        and candidate not in {".", ".."}
-        and not candidate.startswith(".")
-    )
+    if not candidate or len(candidate) > MAX_MODEL_ID_LENGTH:
+        return False
+    if "\\" in candidate or "://" in candidate or candidate.startswith("/") or candidate.startswith("."):
+        return False
+    if not _has_allowed_model_suffix(candidate):
+        return False
+    parts = candidate.split("/")
+    if any(part in {"", ".", ".."} or part.startswith(".") for part in parts):
+        return False
+    return True
+
+
+def _huggingface_repo_and_file(model_id: str) -> tuple[str, str] | None:
+    parts = model_id.split("/")
+    if len(parts) < 3:
+        return None
+    repo_id = "/".join(parts[:2])
+    filename = "/".join(parts[2:])
+    if repo_id not in ALLOWED_HUGGINGFACE_REPOS:
+        return None
+    if not filename or filename.startswith(".") or "/../" in f"/{filename}/":
+        return None
+    return repo_id, filename
+
 
 def _validate_model_id(model_id: str) -> str:
     candidate = model_id.strip()
@@ -68,7 +98,7 @@ def _validate_model_id(model_id: str) -> str:
 
 
 def _default_model_name(model_id: str) -> str:
-    base_name = Path(model_id).stem
+    base_name = Path(_model_filename(model_id)).stem
     friendly = base_name.replace("-", " ").replace("_", " ").strip()
     return friendly.title() if friendly else model_id
 
@@ -79,6 +109,15 @@ def _sha256_file(path: Path) -> str:
         for chunk in iter(lambda: handle.read(UPLOAD_CHUNK_SIZE), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def _normalize_sha256(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    candidate = value.strip().strip('"').removeprefix("sha256:").lower()
+    if len(candidate) == 64 and all(ch in "0123456789abcdef" for ch in candidate):
+        return candidate
+    return None
 
 
 def _coerce_int(value: Any) -> int | None:
@@ -150,8 +189,7 @@ def _build_entry_from_registry_entry(
     name_value = raw_entry.get('name')
     resolved_name = name_value.strip() if isinstance(name_value, str) and name_value.strip() else _default_model_name(model_id)
     resolved_size = _coerce_int(raw_entry.get('size_bytes')) or 0
-    sha_value = raw_entry.get('sha256')
-    resolved_sha = sha_value.strip() if isinstance(sha_value, str) else ''
+    resolved_sha = _normalize_sha256(raw_entry.get('sha256')) or ''
     return {
         'id': model_id,
         'name': resolved_name,
@@ -262,6 +300,10 @@ def _resolve_download_path(root: Path, model_id: str) -> Path:
     return candidate
 
 
+def _is_huggingface_model_id(model_id: str) -> bool:
+    return _huggingface_repo_and_file(model_id) is not None
+
+
 def _get_public_url_template(request: Request) -> str | None:
     runtime = get_runtime(request)
     with runtime.db.connect() as conn:
@@ -314,7 +356,53 @@ def _format_public_url_template(template: str, *, model_id: str, root: Path) -> 
 
 
 
-def _resolve_public_download_url(request: Request, root: Path, model_id: str) -> str:
+def _huggingface_resolve_url(model_id: str) -> str:
+    repo_and_file = _huggingface_repo_and_file(model_id)
+    if repo_and_file is None:
+        raise HTTPException(status_code=400, detail="Unsupported Hugging Face model_id")
+    repo_id, filename = repo_and_file
+    revision = quote(settings.ORTY_HUGGINGFACE_REVISION, safe="")
+    return f"https://huggingface.co/{quote(repo_id, safe='/')}/resolve/{revision}/{quote(filename, safe='/')}"
+
+
+async def _resolve_huggingface_download_url(model_id: str) -> PublicDownloadReference:
+    token = settings.ORTY_HUGGINGFACE_TOKEN
+    if not token:
+        raise HTTPException(status_code=503, detail="Hugging Face model broker is not configured")
+
+    resolve_url = _huggingface_resolve_url(model_id)
+    headers = {"Authorization": f"Bearer {token}"}
+    try:
+        async with httpx.AsyncClient(follow_redirects=False, timeout=20.0) as client:
+            response = await client.get(resolve_url, headers=headers)
+    except httpx.RequestError as exc:
+        raise HTTPException(status_code=502, detail="Hugging Face model broker request failed") from exc
+
+    if response.status_code in {301, 302, 303, 307, 308}:
+        location = response.headers.get("location", "").strip()
+        if location:
+            return PublicDownloadReference(
+                download_url=location,
+                sha256=_normalize_sha256(response.headers.get("x-linked-etag")),
+                size_bytes=_coerce_int(response.headers.get("x-linked-size")),
+            )
+        raise HTTPException(status_code=502, detail="Hugging Face model broker returned a redirect without a URL")
+    if response.status_code == 200:
+        return PublicDownloadReference(
+            download_url=resolve_url,
+            sha256=_normalize_sha256(
+                response.headers.get("x-linked-etag") or response.headers.get("etag")
+            ),
+            size_bytes=_coerce_int(response.headers.get("x-linked-size") or response.headers.get("content-length")),
+        )
+    if response.status_code in {401, 403}:
+        raise HTTPException(status_code=502, detail="Hugging Face rejected the configured model broker token")
+    if response.status_code == 404:
+        raise HTTPException(status_code=404, detail="Hugging Face model artifact not found")
+    raise HTTPException(status_code=502, detail=f"Hugging Face model broker failed with status {response.status_code}")
+
+
+async def _resolve_public_download_url(request: Request, root: Path, model_id: str) -> PublicDownloadReference:
     payload = _load_registry_payload(root)
     raw_models = payload.get("models", [])
     if isinstance(raw_models, list):
@@ -326,16 +414,27 @@ def _resolve_public_download_url(request: Request, root: Path, model_id: str) ->
             for key in ("download_url", "downloadUrl", "public_url", "publicUrl", "url"):
                 candidate = raw_entry.get(key)
                 if isinstance(candidate, str) and candidate.strip():
-                    return candidate.strip()
+                    return PublicDownloadReference(
+                        download_url=candidate.strip(),
+                        sha256=_normalize_sha256(raw_entry.get("sha256")),
+                        size_bytes=_coerce_int(raw_entry.get("size_bytes")),
+                    )
             break
+
+    if _is_huggingface_model_id(model_id):
+        return await _resolve_huggingface_download_url(model_id)
 
     sql_template = _get_public_url_template(request)
     if sql_template:
-        return _format_public_url_template(sql_template, model_id=model_id, root=root)
+        return PublicDownloadReference(
+            download_url=_format_public_url_template(sql_template, model_id=model_id, root=root)
+        )
 
     template = (settings.ORTY_MODEL_PUBLIC_URL_TEMPLATE or "").strip()
     if template:
-        return _format_public_url_template(template, model_id=model_id, root=root)
+        return PublicDownloadReference(
+            download_url=_format_public_url_template(template, model_id=model_id, root=root)
+        )
 
     raise HTTPException(status_code=503, detail="Public model download is not configured")
 
@@ -345,22 +444,39 @@ async def list_models() -> list[ModelRegistryItemResponse]:
     return [ModelRegistryItemResponse(**entry) for entry in _list_model_entries(root)]
 
 
-@admin_router.get('/download-link', response_model=ModelDownloadLinkResponse)
-async def get_model_download_link(
+async def _build_model_download_link_response(
     request: Request,
-    model_id: str = Query(..., min_length=1, max_length=255),
+    model_id: str,
 ) -> ModelDownloadLinkResponse:
     requested_model_id = model_id.strip()
     if not requested_model_id:
-        raise HTTPException(status_code=400, detail='Invalid model_id')
+        raise HTTPException(status_code=400, detail="Invalid model_id")
     normalized_model_id = _validate_model_id(requested_model_id)
     root = _model_root()
-    download_url = _resolve_public_download_url(request, root, normalized_model_id)
+    download_ref = await _resolve_public_download_url(request, root, normalized_model_id)
     return ModelDownloadLinkResponse(
         model_id=normalized_model_id,
-        download_url=download_url,
-        filename=normalized_model_id,
+        download_url=download_ref.download_url,
+        filename=_model_filename(normalized_model_id),
+        sha256=download_ref.sha256,
+        size_bytes=download_ref.size_bytes,
     )
+
+
+@router.get('/download-link', response_model=ModelDownloadLinkResponse, response_model_exclude_none=True)
+async def get_public_model_download_link(
+    request: Request,
+    model_id: str = Query(..., min_length=1, max_length=MAX_MODEL_ID_LENGTH),
+) -> ModelDownloadLinkResponse:
+    return await _build_model_download_link_response(request, model_id)
+
+
+@admin_router.get('/download-link', response_model=ModelDownloadLinkResponse, response_model_exclude_none=True)
+async def get_model_download_link(
+    request: Request,
+    model_id: str = Query(..., min_length=1, max_length=MAX_MODEL_ID_LENGTH),
+) -> ModelDownloadLinkResponse:
+    return await _build_model_download_link_response(request, model_id)
 
 
 @admin_router.get("/public-url-template", response_model=ModelPublicUrlTemplateResponse)
@@ -407,6 +523,7 @@ async def upload_model(
     root = _model_root()
     root.mkdir(parents=True, exist_ok=True)
     target_path = _resolve_download_path(root, normalized_model_id)
+    target_path.parent.mkdir(parents=True, exist_ok=True)
     temp_path = target_path.with_name(f".{target_path.name}.{uuid.uuid4().hex}.upload.tmp")
 
     total_bytes = 0

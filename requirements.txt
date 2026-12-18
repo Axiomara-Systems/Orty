@@ -7,3 +7,4 @@ httpx
 python-multipart
 google-cloud-aiplatform
 psycopg[binary]
+mcp>=1.30,<2

@@ -5,6 +5,7 @@ import json
 import httpx
 
 from service.api import app
+from service.api.routes import v1_models as model_routes
 from service.config import settings
 
 
@@ -39,7 +40,7 @@ def test_model_download_link_is_public(tmp_path, monkeypatch):
     model_id = 'Qwen2.5-0.5B-Instruct_seq128_q8_ekv1280.tflite'
     response = request(
         'GET',
-        '/v1/admin/models/download-link',
+        '/v1/models/download-link',
         params={'model_id': model_id},
     )
 
@@ -48,6 +49,62 @@ def test_model_download_link_is_public(tmp_path, monkeypatch):
         'model_id': model_id,
         'download_url': f'https://storage.example/models/{model_id}',
         'filename': model_id,
+    }
+
+
+def test_model_download_link_accepts_repo_qualified_litertlm_registry_entry(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, 'ORTY_MODEL_STORAGE_ROOT', str(tmp_path))
+    model_id = 'litert-community/Gemma3-1B-IT/gemma3-1b-it-int4.litertlm'
+    download_url = 'https://cdn.example/gemma3-1b-it-int4.litertlm?signature=abc'
+    registry_payload = {
+        'default_model_id': model_id,
+        'models': [
+            {
+                'id': model_id,
+                'name': 'Gemma 3 1B INT4 LiteRT-LM',
+                'size_bytes': 700000000,
+                'sha256': '',
+                'download_url': download_url,
+                'is_default': True,
+            }
+        ],
+    }
+    (tmp_path / 'registry.json').write_text(json.dumps(registry_payload), encoding='utf-8')
+
+    response = request('GET', '/v1/models/download-link', params={'model_id': model_id})
+
+    assert response.status_code == 200
+    assert response.json() == {
+        'model_id': model_id,
+        'download_url': download_url,
+        'filename': 'gemma3-1b-it-int4.litertlm',
+        'size_bytes': 700000000,
+    }
+
+
+def test_model_download_link_brokers_huggingface_redirect(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, 'ORTY_MODEL_STORAGE_ROOT', str(tmp_path))
+    model_id = 'litert-community/Gemma3-1B-IT/Gemma3-1B-IT_q4_ekv1280_sm8550.litertlm'
+
+    async def fake_huggingface_download_url(requested_model_id: str) -> model_routes.PublicDownloadReference:
+        assert requested_model_id == model_id
+        return model_routes.PublicDownloadReference(
+            download_url='https://cdn-lfs-us-1.hf.co/signed/gemma3-sm8550.litertlm',
+            sha256='29426fd343eaeac9d54d67ca2bf72fce8c1f0cce947757e5e9c8009bcf5e72af',
+            size_bytes=690143232,
+        )
+
+    monkeypatch.setattr(model_routes, '_resolve_huggingface_download_url', fake_huggingface_download_url)
+
+    response = request('GET', '/v1/models/download-link', params={'model_id': model_id})
+
+    assert response.status_code == 200
+    assert response.json() == {
+        'model_id': model_id,
+        'download_url': 'https://cdn-lfs-us-1.hf.co/signed/gemma3-sm8550.litertlm',
+        'filename': 'Gemma3-1B-IT_q4_ekv1280_sm8550.litertlm',
+        'sha256': '29426fd343eaeac9d54d67ca2bf72fce8c1f0cce947757e5e9c8009bcf5e72af',
+        'size_bytes': 690143232,
     }
 
 
@@ -86,12 +143,13 @@ def test_model_registry_includes_public_entries_without_local_file(tmp_path, mon
         }
     ]
 
-    download_link = request('GET', '/v1/admin/models/download-link', params={'model_id': model_id})
+    download_link = request('GET', '/v1/models/download-link', params={'model_id': model_id})
     assert download_link.status_code == 200
     assert download_link.json() == {
         'model_id': model_id,
         'download_url': download_url,
         'filename': model_id,
+        'size_bytes': 513219800,
     }
 
 
