@@ -117,7 +117,7 @@ class CodeyClient:
         """
         return self._post(f"/tasks/{task_id}/approve", {"approved_by": approved_by})
 
-    def plan_task(self, task_id: str, timeout_seconds: float = 2700.0) -> CodeyTaskResponse:
+    def plan_task(self, task_id: str, timeout_seconds: float = 4500.0) -> CodeyTaskResponse:
         """Request fix plan generation.
 
         Args:
