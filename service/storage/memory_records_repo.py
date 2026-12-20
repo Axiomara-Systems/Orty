@@ -1,14 +1,45 @@
 import json
+from datetime import datetime
 from uuid import uuid4
 
-from service.storage.db import SQLiteDB, utc_now_iso
+from service.storage.db import Database, utc_now_iso
 
 _UNSET = object()
+SCOPES = ("user", "operational", "organizational")
 
 
 class MemoryRecordsRepository:
-    def __init__(self, db: SQLiteDB):
+    def __init__(self, db: Database):
         self.db = db
+
+    @staticmethod
+    def _encode_tags(tags: list[str] | None) -> str:
+        return json.dumps(tags or [])
+
+    @staticmethod
+    def _decode_tags(value) -> list[str]:
+        if value is None:
+            return []
+        if isinstance(value, list):
+            return value
+        return json.loads(value or "[]")
+
+    @staticmethod
+    def _normalize_timestamp(value) -> str | None:
+        if value is None:
+            return None
+        if isinstance(value, datetime):
+            return value.isoformat()
+        return value
+
+    def _row_to_payload(self, row) -> dict:
+        payload = dict(row)
+        payload["tags"] = self._decode_tags(payload.pop("tags_json", None))
+        payload["is_pinned"] = bool(payload.get("is_pinned"))
+        payload["created_at"] = self._normalize_timestamp(payload.get("created_at"))
+        payload["updated_at"] = self._normalize_timestamp(payload.get("updated_at"))
+        payload["deleted_at"] = self._normalize_timestamp(payload.get("deleted_at"))
+        return payload
 
     def create_record(
         self,
@@ -25,7 +56,11 @@ class MemoryRecordsRepository:
         expires_at: int | None = None,
         source_created_at: int | None = None,
         source_updated_at: int | None = None,
+        scope: str = "user",
+        owner: str | None = None,
     ) -> dict:
+        if scope not in SCOPES:
+            raise ValueError(f"unknown memory scope: {scope}")
         now = utc_now_iso()
         record_id = str(uuid4())
         with self.db.connect() as conn:
@@ -34,9 +69,9 @@ class MemoryRecordsRepository:
                 INSERT INTO memory_records (
                     record_id, client_id, memory_type, content, summary, tags_json,
                     importance, source, external_key, is_pinned, expires_at, source_created_at,
-                    source_updated_at, created_at, updated_at
+                    source_updated_at, created_at, updated_at, scope, owner
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     record_id,
@@ -44,16 +79,18 @@ class MemoryRecordsRepository:
                     memory_type,
                     content,
                     summary,
-                    json.dumps(tags),
+                    self._encode_tags(tags),
                     importance,
                     source,
                     external_key,
-                    1 if is_pinned else 0,
+                    bool(is_pinned),
                     expires_at,
                     source_created_at,
                     source_updated_at,
                     now,
                     now,
+                    scope,
+                    owner,
                 ),
             )
         return self.get_record(record_id)
@@ -66,16 +103,11 @@ class MemoryRecordsRepository:
             ).fetchone()
         if not row:
             return None
-        payload = dict(row)
-        payload["tags"] = json.loads(payload.pop("tags_json") or "[]")
-        payload["is_pinned"] = bool(payload.get("is_pinned"))
-        return payload
+        return self._row_to_payload(row)
 
     def get_active_record(self, record_id: str) -> dict | None:
         record = self.get_record(record_id)
-        if not record:
-            return None
-        if record.get("deleted_at") is not None:
+        if not record or record.get("deleted_at") is not None:
             return None
         return record
 
@@ -87,9 +119,15 @@ class MemoryRecordsRepository:
         tag: str | None = None,
         source: str | None = None,
         limit: int = 50,
+        scope: str = "user",
+        owner: str | None = None,
     ) -> list[dict]:
-        clauses = ["client_id = ?", "deleted_at IS NULL"]
-        params: list[str | int] = [client_id]
+        # Scope is always filtered, so code that does not ask for a scope only ever sees user memory.
+        clauses = ["client_id = ?", "deleted_at IS NULL", "scope = ?"]
+        params: list[object] = [client_id, scope]
+        if owner is not None:
+            clauses.append("owner = ?")
+            params.append(owner)
 
         if memory_type:
             clauses.append("memory_type = ?")
@@ -97,6 +135,13 @@ class MemoryRecordsRepository:
         if source:
             clauses.append("source = ?")
             params.append(source)
+        if tag:
+            if getattr(self.db, "kind", None) == "postgres":
+                clauses.append("tags_json @> ?::jsonb")
+                params.append(json.dumps([tag]))
+            else:
+                clauses.append("EXISTS (SELECT 1 FROM json_each(memory_records.tags_json) WHERE value = ?)")
+                params.append(tag)
 
         query = "SELECT * FROM memory_records WHERE " + " AND ".join(clauses)
         query += " ORDER BY created_at DESC LIMIT ?"
@@ -105,14 +150,7 @@ class MemoryRecordsRepository:
         with self.db.connect() as conn:
             rows = conn.execute(query, tuple(params)).fetchall()
 
-        results: list[dict] = []
-        for row in rows:
-            payload = dict(row)
-            payload["tags"] = json.loads(payload.pop("tags_json") or "[]")
-            if tag and tag not in payload["tags"]:
-                continue
-            results.append(payload)
-        return results
+        return [self._row_to_payload(row) for row in rows]
 
     def update_record(
         self,
@@ -144,7 +182,7 @@ class MemoryRecordsRepository:
             params.append(summary)
         if tags is not _UNSET:
             updates.append("tags_json = ?")
-            params.append(json.dumps(tags))
+            params.append(self._encode_tags(tags))
         if importance is not _UNSET:
             updates.append("importance = ?")
             params.append(importance)
@@ -156,7 +194,7 @@ class MemoryRecordsRepository:
             params.append(external_key)
         if is_pinned is not _UNSET:
             updates.append("is_pinned = ?")
-            params.append(1 if is_pinned else 0)
+            params.append(bool(is_pinned))
         if expires_at is not _UNSET:
             updates.append("expires_at = ?")
             params.append(expires_at)
@@ -200,7 +238,7 @@ class MemoryRecordsRepository:
             row = conn.execute(
                 """
                 SELECT * FROM memory_records
-                WHERE client_id = ? AND external_key = ? AND deleted_at IS NULL
+                WHERE client_id = ? AND external_key = ? AND deleted_at IS NULL AND scope = 'user'
                 ORDER BY updated_at DESC
                 LIMIT 1
                 """,
@@ -208,10 +246,7 @@ class MemoryRecordsRepository:
             ).fetchone()
         if not row:
             return None
-        payload = dict(row)
-        payload["tags"] = json.loads(payload.pop("tags_json") or "[]")
-        payload["is_pinned"] = bool(payload.get("is_pinned"))
-        return payload
+        return self._row_to_payload(row)
 
     def upsert_sync_record(
         self,
@@ -235,7 +270,7 @@ class MemoryRecordsRepository:
                 """
                 SELECT record_id
                 FROM memory_records
-                WHERE client_id = ? AND external_key = ? AND deleted_at IS NULL
+                WHERE client_id = ? AND external_key = ? AND deleted_at IS NULL AND scope = 'user'
                 ORDER BY updated_at DESC
                 LIMIT 1
                 """,
@@ -263,11 +298,11 @@ class MemoryRecordsRepository:
                         memory_type,
                         content,
                         summary,
-                        json.dumps(tags),
+                        self._encode_tags(tags),
                         importance,
                         source,
                         external_key,
-                        1 if is_pinned else 0,
+                        bool(is_pinned),
                         expires_at,
                         source_created_at,
                         source_updated_at,
@@ -275,7 +310,6 @@ class MemoryRecordsRepository:
                         row["record_id"],
                     ),
                 )
-                record_id = row["record_id"]
             else:
                 record_id = str(uuid4())
                 conn.execute(
@@ -306,11 +340,11 @@ class MemoryRecordsRepository:
                         memory_type,
                         content,
                         summary,
-                        json.dumps(tags),
+                        self._encode_tags(tags),
                         importance,
                         source,
                         external_key,
-                        1 if is_pinned else 0,
+                        bool(is_pinned),
                         expires_at,
                         source_created_at,
                         source_updated_at,
@@ -330,19 +364,13 @@ class MemoryRecordsRepository:
             rows = conn.execute(
                 f"""
                 SELECT * FROM memory_records
-                WHERE client_id = ? AND source = ? AND deleted_at IS NULL
+                WHERE client_id = ? AND source = ? AND deleted_at IS NULL AND scope = 'user'
                 ORDER BY updated_at DESC
                 {limit_clause}
                 """,
                 tuple(params),
             ).fetchall()
-        results: list[dict] = []
-        for row in rows:
-            payload = dict(row)
-            payload["tags"] = json.loads(payload.pop("tags_json") or "[]")
-            payload["is_pinned"] = bool(payload.get("is_pinned"))
-            results.append(payload)
-        return results
+        return [self._row_to_payload(row) for row in rows]
 
     def soft_delete_sync_records_missing_keys(
         self,
@@ -362,6 +390,7 @@ class MemoryRecordsRepository:
                     WHERE client_id = ?
                       AND source = ?
                       AND deleted_at IS NULL
+                      AND scope = 'user'
                       AND (external_key IS NULL OR external_key NOT IN ({placeholders}))
                     """,
                     (now, now, client_id, source, *keep_external_keys),
@@ -374,6 +403,7 @@ class MemoryRecordsRepository:
                     WHERE client_id = ?
                       AND source = ?
                       AND deleted_at IS NULL
+                      AND scope = 'user'
                     """,
                     (now, now, client_id, source),
                 )

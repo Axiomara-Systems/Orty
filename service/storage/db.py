@@ -164,6 +164,54 @@ class SQLiteDB(Database):
             }
             if "client_id" not in message_columns:
                 conn.execute("ALTER TABLE messages ADD COLUMN client_id TEXT")
+            # Transcript: every message has a stable turn_id (idempotent uploads, deletion, recall) and the
+            # time it happened on the device. Older rows are backfilled from their database ids and created_at.
+            if "turn_id" not in message_columns:
+                conn.execute("ALTER TABLE messages ADD COLUMN turn_id TEXT")
+            if "occurred_at" not in message_columns:
+                conn.execute("ALTER TABLE messages ADD COLUMN occurred_at INTEGER")
+            conn.execute("UPDATE messages SET turn_id = 'legacy-' || id WHERE turn_id IS NULL")
+            conn.execute(
+                "UPDATE messages SET occurred_at = CAST(strftime('%s', created_at) AS INTEGER) * 1000 "
+                "WHERE occurred_at IS NULL"
+            )
+            conn.execute(
+                "UPDATE messages SET occurred_at = 0 WHERE occurred_at IS NULL"
+            )
+            conn.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS uq_messages_client_turn_role ON messages (client_id, turn_id, role)"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_messages_client_occurred ON messages (client_id, occurred_at, id)"
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS embeddings (
+                    kind TEXT NOT NULL,
+                    ref_id TEXT NOT NULL,
+                    model TEXT NOT NULL,
+                    client_id TEXT NOT NULL,
+                    dim INTEGER NOT NULL,
+                    vector BLOB NOT NULL,
+                    text_hash TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    PRIMARY KEY (kind, ref_id, model)
+                )
+                """
+            )
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_embeddings_client_model ON embeddings (client_id, model)")
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS transcript_tombstones (
+                    client_id TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    ref TEXT NOT NULL,
+                    cutoff_ms INTEGER,
+                    deleted_at TEXT NOT NULL,
+                    PRIMARY KEY (client_id, kind, ref)
+                )
+                """
+            )
             conn.execute(
                 """
                 CREATE INDEX IF NOT EXISTS idx_messages_conversation_id_id
@@ -249,6 +297,15 @@ class SQLiteDB(Database):
             )
             conn.execute(
                 """
+                CREATE TABLE IF NOT EXISTS model_settings (
+                    setting_key TEXT PRIMARY KEY,
+                    setting_value TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                """
                 CREATE TABLE IF NOT EXISTS memory_records (
                     record_id TEXT PRIMARY KEY,
                     client_id TEXT NOT NULL,
@@ -283,6 +340,69 @@ class SQLiteDB(Database):
                 conn.execute("ALTER TABLE memory_records ADD COLUMN source_created_at INTEGER")
             if "source_updated_at" not in memory_record_columns:
                 conn.execute("ALTER TABLE memory_records ADD COLUMN source_updated_at INTEGER")
+            # Scope separates user memory (Android clients) from an agent's own operational and
+            # organizational memory. Existing rows are user memory; every query filters on scope.
+            if "scope" not in memory_record_columns:
+                conn.execute("ALTER TABLE memory_records ADD COLUMN scope TEXT NOT NULL DEFAULT 'user'")
+            if "owner" not in memory_record_columns:
+                conn.execute("ALTER TABLE memory_records ADD COLUMN owner TEXT")
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS loop_queue (
+                    item_id TEXT PRIMARY KEY,
+                    source TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    payload_json TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    result_json TEXT,
+                    error TEXT,
+                    created_at TEXT NOT NULL,
+                    claimed_at TEXT,
+                    completed_at TEXT
+                )
+                """
+            )
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_loop_queue_status_created ON loop_queue (status, created_at)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_loop_queue_source_created ON loop_queue (source, created_at)")
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS loop_sessions (
+                    identity TEXT PRIMARY KEY,
+                    session_json TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS loop_schedule (
+                    job TEXT PRIMARY KEY,
+                    last_run_at TEXT NOT NULL,
+                    last_result_json TEXT
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS client_notifications (
+                    notification_id TEXT PRIMARY KEY,
+                    client_id TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    body TEXT NOT NULL,
+                    dedupe_key TEXT,
+                    created_at TEXT NOT NULL,
+                    read_at TEXT,
+                    FOREIGN KEY(client_id) REFERENCES clients(client_id)
+                )
+                """
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_client_notifications_client_created ON client_notifications (client_id, created_at)"
+            )
+            conn.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_client_notifications_dedupe ON client_notifications (client_id, dedupe_key) WHERE dedupe_key IS NOT NULL"
+            )
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_memory_records_client_created ON memory_records (client_id, created_at)"
             )

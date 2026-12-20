@@ -14,6 +14,16 @@ load_dotenv(dotenv_path=ROOT_ENV_FILE, override=False)
 class Settings:
     def __init__(self) -> None:
         self.ORTY_SHARED_SECRET: str = os.getenv("ORTY_SHARED_SECRET", "dev-secret")
+        self.ORTY_UI_ADMIN_SECRET: str | None = (os.getenv("ORTY_UI_ADMIN_SECRET") or "").strip() or None
+        self.ORTY_ALFRED_CLIENT_KEY: str | None = (os.getenv('ORTY_ALFRED_CLIENT_KEY') or '').strip() or None
+        self.ORTY_ADMIN_SECRET: str | None = (os.getenv("ORTY_ADMIN_SECRET") or "").strip() or None
+        self.ORTY_MODEL_STORAGE_ROOT: str = os.getenv("ORTY_MODEL_STORAGE_ROOT", "/models")
+        self.ORTY_DEFAULT_MODEL_ID: str | None = (os.getenv("ORTY_DEFAULT_MODEL_ID") or "").strip() or None
+        self.ORTY_MODEL_PUBLIC_URL_TEMPLATE: str | None = (os.getenv("ORTY_MODEL_PUBLIC_URL_TEMPLATE") or "").strip() or None
+        self.ORTY_HUGGINGFACE_TOKEN: str | None = (
+            os.getenv("ORTY_HUGGINGFACE_TOKEN") or os.getenv("HUGGINGFACE_TOKEN") or os.getenv("HF_TOKEN") or ""
+        ).strip() or None
+        self.ORTY_HUGGINGFACE_REVISION: str = (os.getenv("ORTY_HUGGINGFACE_REVISION") or "main").strip() or "main"
         self.ORTY_DEPLOYMENT_PROFILE: str = os.getenv("ORTY_DEPLOYMENT_PROFILE", "default").strip().lower()
 
         default_llm_provider = "vertex_ai" if self.ORTY_DEPLOYMENT_PROFILE == "cloud_run_interactive" else "ollama"
@@ -44,6 +54,17 @@ class Settings:
         self.SQLITE_TIMEOUT_SECONDS: float = float(os.getenv("SQLITE_TIMEOUT_SECONDS", "5"))
 
         self.FS_READ_ROOT: str = os.getenv("FS_READ_ROOT", ".")
+        # Orty's own background loop (runs as his identity, with or without a chat attached). Off by default.
+        self.ORTY_LOOP_ENABLED: bool = os.getenv("ORTY_LOOP_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"}
+        # Semantic recall: embed transcript turns and memory records in the background; use them for escalated chats.
+        self.ORTY_EMBEDDINGS_ENABLED: bool = os.getenv("ORTY_EMBEDDINGS_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"}
+        self.ORTY_EMBED_MODEL: str = os.getenv("ORTY_EMBED_MODEL", "nomic-embed-text")
+        self.ORTY_SEMANTIC_RECALL_ENABLED: bool = os.getenv("ORTY_SEMANTIC_RECALL_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"}
+        # Scheduled work the loop starts by itself, in seconds between runs (0 turns a job off).
+        self.ORTY_LOOP_MEMORY_UPKEEP_SECONDS: float = float(os.getenv("ORTY_LOOP_MEMORY_UPKEEP_SECONDS", "3600"))
+        self.ORTY_LOOP_BUG_WATCH_SECONDS: float = float(os.getenv("ORTY_LOOP_BUG_WATCH_SECONDS", "300"))
+        self.ORTY_LOOP_BOT_WATCH_SECONDS: float = float(os.getenv("ORTY_LOOP_BOT_WATCH_SECONDS", "300"))
+        self.ORTY_LOOP_POLL_SECONDS: float = float(os.getenv("ORTY_LOOP_POLL_SECONDS", "2"))
         self.SMART_HOME_PROVIDER: str = os.getenv("SMART_HOME_PROVIDER", "").strip().lower()
         self.SMARTTHINGS_PAT: str | None = os.getenv("SMARTTHINGS_PAT")
         self.SMARTTHINGS_DEVICE_MAP: str = os.getenv("SMARTTHINGS_DEVICE_MAP", "{}")
@@ -66,6 +87,9 @@ class Settings:
         self.CODEY_URL: str | None = os.getenv("CODEY_URL")
         self.CODEY_API_KEY: str | None = os.getenv("CODEY_API_KEY")
         self.CODEY_ALFRED_WORKSPACE: str = os.getenv("CODEY_ALFRED_WORKSPACE", "")
+        # When true, a submitted bug report is worked through Codey's whole lifecycle
+        # (triage, tracing, plan, approval, patch, verify) in a background thread.
+        self.CODEY_AUTORUN: bool = os.getenv("CODEY_AUTORUN", "false").strip().lower() in {"1", "true", "yes", "on"}
         self.ALFRED_DOCS_ROOT: str | None = (os.getenv("ALFRED_DOCS_ROOT") or "").strip() or None
 
         # Vertex AI configuration

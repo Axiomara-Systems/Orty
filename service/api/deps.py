@@ -13,11 +13,21 @@ from service.storage.clients_repo import ClientsRepository
 from service.storage.db import Database, build_database
 from service.storage.memory_records_repo import MemoryRecordsRepository
 from service.storage.memory_summaries_repo import MemorySummariesRepository
+from service.storage.transcript_repo import TranscriptRepository
+from service.embeddings.embedder import OllamaEmbedder
+from service.embeddings.indexer import EmbeddingIndexer
+from service.embeddings.retriever import HybridRetriever
+from service.embeddings.store import EmbeddingStore
 from service.supervisor.bot_registry import BotRegistry
 from service.supervisor.bot_runner import BotRunner
 from service.supervisor.events import BotEventWriter
 from service.integrations.codey_client import CodeyClient
 from service.integrations.bug_report_processor import BugReportProcessor
+from service.loop.orty_loop import OrtyLoop
+from service.loop.queue_repo import LoopQueueRepository
+from service.loop.session import LoopScheduleStore, LoopSessionStore
+from service.loop.jobs import BOT_WATCH, BUG_WATCH, MEMORY_UPKEEP, LoopJobs
+from service.loop.notifications import NotificationRepository
 
 
 logger = logging.getLogger("orty.auth")
@@ -39,6 +49,13 @@ class RuntimeContainer:
     ai_service: AIService
     codey_client: CodeyClient | None
     codey_bug_processor: BugReportProcessor | None
+    loop_queue: LoopQueueRepository
+    loop_sessions: LoopSessionStore
+    notifications: NotificationRepository
+    orty_loop: OrtyLoop
+    transcript_repo: TranscriptRepository
+    embedding_indexer: EmbeddingIndexer
+    retriever: HybridRetriever
 
 
 def build_runtime(db_path: str | None = None) -> RuntimeContainer:
@@ -79,7 +96,40 @@ def build_runtime(db_path: str | None = None) -> RuntimeContainer:
         memory_records_repo=memory_records_repo,
         codey_client=codey_client,
         codey_bug_processor=codey_bug_processor,
+        transcript_repo=TranscriptRepository(db),
     )
+
+    loop_queue = LoopQueueRepository(db)
+    loop_sessions = LoopSessionStore(db)
+    notifications = NotificationRepository(db)
+    loop_jobs = LoopJobs(
+        queue=loop_queue,
+        clients_repo=clients_repo,
+        memory_records_repo=memory_records_repo,
+        bug_reports_repo=bug_reports_repo,
+        bots_repo=bots_repo,
+        notifications=notifications,
+    )
+    orty_loop = OrtyLoop(
+        schedule_store=LoopScheduleStore(db),
+        schedule={
+            MEMORY_UPKEEP: settings.ORTY_LOOP_MEMORY_UPKEEP_SECONDS,
+            BUG_WATCH: settings.ORTY_LOOP_BUG_WATCH_SECONDS,
+            BOT_WATCH: settings.ORTY_LOOP_BOT_WATCH_SECONDS,
+        },
+        handlers=loop_jobs.handlers(),
+        queue=loop_queue,
+        sessions=loop_sessions,
+        clients_repo=clients_repo,
+        memory_records_repo=memory_records_repo,
+        ai_service=ai_service,
+        poll_seconds=settings.ORTY_LOOP_POLL_SECONDS,
+    )
+
+    embedder = OllamaEmbedder(settings.OLLAMA_BASE_URL, settings.ORTY_EMBED_MODEL)
+    embedding_store = EmbeddingStore(db, embedder.model)
+    embedding_indexer = EmbeddingIndexer(db=db, store=embedding_store, embedder=embedder)
+    retriever = HybridRetriever(db=db, store=embedding_store, embedder=embedder)
 
     return RuntimeContainer(
         db=db,
@@ -96,6 +146,13 @@ def build_runtime(db_path: str | None = None) -> RuntimeContainer:
         ai_service=ai_service,
         codey_client=codey_client,
         codey_bug_processor=codey_bug_processor,
+        loop_queue=loop_queue,
+        loop_sessions=loop_sessions,
+        notifications=notifications,
+        orty_loop=orty_loop,
+        transcript_repo=TranscriptRepository(db),
+        embedding_indexer=embedding_indexer,
+        retriever=retriever,
     )
 
 
@@ -120,11 +177,14 @@ def ensure_primary_client(request: Request | None = None) -> dict:
     runtime = get_runtime(request)
     primary = runtime.clients_repo.get_primary_client()
     if primary:
+        if not primary.get("is_admin"):
+            primary = runtime.clients_repo.set_admin_status(primary["client_id"], True) or primary
         return primary
     created = runtime.clients_repo.create_client(
         name="Primary Root Client",
         preferences={"role": "root", "ui_default": True},
         is_primary=True,
+        is_admin=True,
     )
     return runtime.clients_repo.get_client(created["client_id"]) or created
 

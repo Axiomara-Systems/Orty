@@ -68,6 +68,12 @@ ON client_access_tokens (client_id);
 CREATE INDEX IF NOT EXISTS idx_client_access_tokens_expires_at
 ON client_access_tokens (expires_at);
 
+CREATE TABLE IF NOT EXISTS model_settings (
+    setting_key TEXT PRIMARY KEY,
+    setting_value TEXT NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
 CREATE TABLE IF NOT EXISTS messages (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     client_id TEXT REFERENCES clients(client_id) ON DELETE SET NULL,
@@ -298,3 +304,59 @@ CREATE INDEX IF NOT EXISTS idx_bot_events_bot_id_created_at
 ON bot_events (bot_id, created_at DESC);
 
 COMMIT;
+
+-- Transcript sync (added with the SQLite equivalents in db.py). Not exercised by the local test suite.
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS turn_id TEXT;
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS occurred_at BIGINT;
+UPDATE messages SET turn_id = 'legacy-' || id WHERE turn_id IS NULL;
+UPDATE messages SET occurred_at = (EXTRACT(EPOCH FROM created_at) * 1000)::BIGINT WHERE occurred_at IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_messages_client_turn_role ON messages (client_id, turn_id, role);
+CREATE INDEX IF NOT EXISTS idx_messages_client_occurred ON messages (client_id, occurred_at, id);
+
+CREATE TABLE IF NOT EXISTS transcript_tombstones (
+    client_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    ref TEXT NOT NULL,
+    cutoff_ms BIGINT,
+    deleted_at TEXT NOT NULL,
+    PRIMARY KEY (client_id, kind, ref)
+);
+
+-- Memory scope and Orty's loop (same additions as db.py). Not exercised by the local test suite.
+ALTER TABLE memory_records ADD COLUMN IF NOT EXISTS scope TEXT NOT NULL DEFAULT 'user';
+ALTER TABLE memory_records ADD COLUMN IF NOT EXISTS owner TEXT;
+
+CREATE TABLE IF NOT EXISTS loop_queue (
+    item_id TEXT PRIMARY KEY,
+    source TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    status TEXT NOT NULL,
+    result_json TEXT,
+    error TEXT,
+    created_at TEXT NOT NULL,
+    claimed_at TEXT,
+    completed_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_loop_queue_status_created ON loop_queue (status, created_at);
+CREATE INDEX IF NOT EXISTS idx_loop_queue_source_created ON loop_queue (source, created_at);
+
+CREATE TABLE IF NOT EXISTS loop_sessions (
+    identity TEXT PRIMARY KEY,
+    session_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+-- Semantic recall embeddings (same as db.py). Not exercised by the local test suite.
+CREATE TABLE IF NOT EXISTS embeddings (
+    kind TEXT NOT NULL,
+    ref_id TEXT NOT NULL,
+    model TEXT NOT NULL,
+    client_id TEXT NOT NULL,
+    dim INTEGER NOT NULL,
+    vector BYTEA NOT NULL,
+    text_hash TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (kind, ref_id, model)
+);
+CREATE INDEX IF NOT EXISTS idx_embeddings_client_model ON embeddings (client_id, model);
