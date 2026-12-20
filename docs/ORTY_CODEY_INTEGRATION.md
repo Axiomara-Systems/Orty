@@ -112,6 +112,13 @@ curl http://localhost:8000/tasks
 | `CODEY_API_KEY` | Optional API key for auth | `orty-service-key` |
 | `CODEY_ALFRED_WORKSPACE` | Path to Alfred workspace | `/home/ortluk/ortluk-hub/Alfred/Alfred` |
 
+### Timeouts
+
+Codey's patch agent works through many model calls and Gradle builds, so Orty waits much longer than for ordinary
+calls (`service/integrations/codey_client.py`): planning up to 4500 s, execution 900 s, verification 3600 s. A report
+can sit in `in_triage` or `in_codey_processing` for most of an hour while this runs. If Orty is restarted during
+that wait, the in-flight report is left orphaned in that status and has to be re-filed.
+
 ### Codey Settings
 
 Codey uses environment variables or defaults:

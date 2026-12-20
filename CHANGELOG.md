@@ -1,6 +1,13 @@
 ## Unreleased
 
 ### Added
+- Bug reports now end in an honest fix status. New `fix_not_found` (Codey produced no applicable patch; nothing changed) is separate from `fix_verification_failed`, and `fix_unproven` covers verdicts `unproven` and `no_regression`. Reporter notices for each are in `service/loop/jobs.py`. See `docs/BUG_REPORT_WORKFLOW.md`.
+- Fix verification requests use Codey's `fix` method, so a report only becomes `fixed_verified` when a test that failed before now passes.
+
+### Changed
+- Codey calls wait longer: plan 4500 s, execute 900 s, verify 3600 s, to fit Codey's agent loop. See `docs/ORTY_CODEY_INTEGRATION.md`.
+
+### Added
 - Documented the optional MCP client (`docs/MCP_CLIENT.md`): configure any MCP servers, deny-by-default tool lists, tokens from environment variables, and a note on adapting servers that do not speak the full protocol. The client stays isolated from the rest of Orty.
 - Added a PostgreSQL Phase 1 storage seam with `DATABASE_URL` runtime selection, a canonical `postgres_schema_phase1.sql`, and initial adapter coverage for auth/chat-history/bug-report durability while preserving SQLite as the default dev/test path.
 - Added Vertex AI tool-calling support on the Cloud Run path so structured tool requests stay on `vertex_ai` and return normalized tool-call payloads instead of routing around to Ollama.

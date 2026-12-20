@@ -119,6 +119,19 @@ class BugReportsRepository:
                     (status, status, now, report_id),
                 )
 
+    def set_delivery(self, report_id: str, delivery: dict) -> None:
+        """Record where a verified fix was delivered, inside the report's metadata."""
+        with self.db.connect() as conn:
+            row = conn.execute("SELECT metadata_json FROM bug_reports WHERE report_id = ?", (report_id,)).fetchone()
+            if row is None:
+                return
+            metadata = self._parse_json_field(row[0])
+            metadata["delivery"] = delivery
+            conn.execute(
+                "UPDATE bug_reports SET metadata_json = ?, updated_at = ? WHERE report_id = ?",
+                (json.dumps(metadata, sort_keys=True), utc_now_iso(), report_id),
+            )
+
     @staticmethod
     def _parse_json_field(value):
         if value is None:

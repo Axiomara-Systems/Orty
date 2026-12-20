@@ -311,6 +311,24 @@ verifying              ← Running tests
         (back to planned or failed)
 ```
 
+### What a fix attempt can end as (current behaviour)
+
+Orty drives the whole Codey lifecycle (triage, plan, approve, execute, verify) and then sets the report status from
+what Codey actually proved. `service/integrations/bug_report_processor.py` decides it:
+
+| Report status | Meaning | Reporter notice |
+|---|---|---|
+| `fixed_verified` | Verification verdict `verified`: a test that failed before passes now and nothing new fails. Codey has pushed a branch and opened a pull request. | "Your bug report was fixed" (with the PR link) |
+| `fix_unproven` | Verdict `unproven` or `no_regression`: a change exists, but no test showed the bug itself. Not accepted. | "has a possible fix that is not proven" |
+| `fix_verification_failed` | A patch was applied, but verification found it broke things (`regressed`, including a change that does not compile) or could not run (`error`). | "could not be fixed yet" |
+| `fix_not_found` | No attempt produced a patch Codey could apply. Nothing was changed. Left for a person. | "needs a developer" |
+
+`fix_not_found` is separate from `fix_verification_failed` on purpose: a report where no patch was ever applied used
+to be labelled as a failed verification, which was untrue. The wording lives in `BUG_NOTICES` in `service/loop/jobs.py`.
+
+Verification is judged by Codey (see Codey's `docs/PATCH_AGENT.md`); Orty only reads the verdict. Only `verified`
+counts as fixed.
+
 ### Codey Task Status Flow
 
 ```

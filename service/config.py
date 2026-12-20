@@ -54,6 +54,17 @@ class Settings:
         self.SQLITE_TIMEOUT_SECONDS: float = float(os.getenv("SQLITE_TIMEOUT_SECONDS", "5"))
 
         self.FS_READ_ROOT: str = os.getenv("FS_READ_ROOT", ".")
+        # Orty's own background loop (runs as his identity, with or without a chat attached). Off by default.
+        self.ORTY_LOOP_ENABLED: bool = os.getenv("ORTY_LOOP_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"}
+        # Semantic recall: embed transcript turns and memory records in the background; use them for escalated chats.
+        self.ORTY_EMBEDDINGS_ENABLED: bool = os.getenv("ORTY_EMBEDDINGS_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"}
+        self.ORTY_EMBED_MODEL: str = os.getenv("ORTY_EMBED_MODEL", "nomic-embed-text")
+        self.ORTY_SEMANTIC_RECALL_ENABLED: bool = os.getenv("ORTY_SEMANTIC_RECALL_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"}
+        # Scheduled work the loop starts by itself, in seconds between runs (0 turns a job off).
+        self.ORTY_LOOP_MEMORY_UPKEEP_SECONDS: float = float(os.getenv("ORTY_LOOP_MEMORY_UPKEEP_SECONDS", "3600"))
+        self.ORTY_LOOP_BUG_WATCH_SECONDS: float = float(os.getenv("ORTY_LOOP_BUG_WATCH_SECONDS", "300"))
+        self.ORTY_LOOP_BOT_WATCH_SECONDS: float = float(os.getenv("ORTY_LOOP_BOT_WATCH_SECONDS", "300"))
+        self.ORTY_LOOP_POLL_SECONDS: float = float(os.getenv("ORTY_LOOP_POLL_SECONDS", "2"))
         self.SMART_HOME_PROVIDER: str = os.getenv("SMART_HOME_PROVIDER", "").strip().lower()
         self.SMARTTHINGS_PAT: str | None = os.getenv("SMARTTHINGS_PAT")
         self.SMARTTHINGS_DEVICE_MAP: str = os.getenv("SMARTTHINGS_DEVICE_MAP", "{}")

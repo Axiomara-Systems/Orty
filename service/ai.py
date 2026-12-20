@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta, timezone
 import base64
@@ -91,6 +92,11 @@ class GenerationResult(TypedDict):
     tool_call_metadata: NotRequired[list[dict[str, Any]]]
 
 
+# Tools that show other clients' state; only a request from an admin client may run them.
+# The client a /tool call is scoped to. None means unscoped (the admin, or no client context).
+_TOOL_SCOPE: contextvars.ContextVar[str | None] = contextvars.ContextVar("orty_tool_scope", default=None)
+
+
 @dataclass(frozen=True)
 class ChatRequestContext:
     channel: str = "api"
@@ -115,7 +121,9 @@ class AIService:
         memory_records_repo=None,
         codey_client=None,
         codey_bug_processor=None,
+        transcript_repo=None,
     ):
+        self.transcript_repo = transcript_repo
         self.clients_repo = clients_repo
         self.bots_repo = bots_repo
         self.bug_reports_repo = bug_reports_repo
@@ -950,6 +958,34 @@ class AIService:
 
         return chr(10).join(lines).strip()
 
+    @staticmethod
+    def _is_admin_context(request_context: ChatRequestContext | None) -> bool:
+        """True only when the request was made by a client the server itself knows to be an admin."""
+        client = request_context.current_client if request_context else None
+        return bool(client) and client.get("is_admin") is True
+
+    def _client_activity_lines(self, clients: list[dict]) -> list[str]:
+        """One line per client with how much it has said and when. Counts only: what was said is private to the client."""
+        if self.transcript_repo is None:
+            return []
+        try:
+            activity = self.transcript_repo.activity()
+        except Exception as exc:
+            return [f"- Client activity unavailable: {exc}."]
+        lines: list[str] = []
+        for client in clients[:12]:
+            name = client.get("name") or client["client_id"][:8]
+            seen = activity.get(client["client_id"])
+            if not seen:
+                lines.append(f"  - {name}: no transcript yet.")
+                continue
+            last = datetime.fromtimestamp(seen["last_at"] / 1000, timezone.utc).replace(microsecond=0).isoformat()
+            lines.append(
+                f"  - {name}: {seen['turns']} turns in {seen['conversations']} conversation(s), "
+                f"{seen['turns_24h']} in the last 24h, {seen['turns_7d']} in the last 7 days, last turn {last}."
+            )
+        return lines
+
     def _build_runtime_awareness_lines(
         self,
         request_context: ChatRequestContext | None,
@@ -995,6 +1031,15 @@ class AIService:
                 )
                 lines.append(f"- Client sample: {sample_clients}.")
                 lines.append(f"- Admin-capable clients: {len(admins)}.")
+                if (
+                    request_context is not None
+                    and request_context.channel == "orty_web_ui"
+                    and self._is_admin_context(request_context)
+                ):
+                    activity_lines = self._client_activity_lines(clients)
+                    if activity_lines:
+                        lines.append("- Client activity (counts only; conversation content is private to each client):")
+                        lines.extend(activity_lines)
             except Exception as exc:
                 lines.append(f"- Client registry awareness unavailable: {exc}.")
 
@@ -1337,10 +1382,19 @@ class AIService:
             available = ", ".join(sorted(self._tools.keys()))
             return f"Tool '{tool_name}' is not available. Available tools: {available}."
 
-        output = tool(tool_input)
-        if inspect.isawaitable(output):
-            return await output
-        return output
+        # Overview tools are open to every client but show a non-admin client only its own records.
+        client = request_context.current_client if request_context else None
+        scope = None
+        if client and client.get("client_id") and not self._is_admin_context(request_context):
+            scope = client["client_id"]
+        token = _TOOL_SCOPE.set(scope)
+        try:
+            output = tool(tool_input)
+            if inspect.isawaitable(output):
+                return await output
+            return output
+        finally:
+            _TOOL_SCOPE.reset(token)
 
     async def _tool_echo(self, tool_input: str) -> str:
         if not tool_input:
@@ -1358,20 +1412,30 @@ class AIService:
             return "Client registry is not configured in this Orty process."
         clients = self.clients_repo.list_clients()
         admins = self.clients_repo.get_admin_clients()
+        scope = _TOOL_SCOPE.get()
+        if scope is not None:
+            clients = [c for c in clients if c["client_id"] == scope]
         if not clients:
             return "No managed clients are currently registered."
-        lines = [f"Managed clients: {len(clients)} total, {len(admins)} admin."]
+        if scope is not None:
+            lines = ["Your client:"]
+        else:
+            lines = [f"Managed clients: {len(clients)} total, {len(admins)} admin."]
         for client in clients[:8]:
             name = client.get("name") or "(unnamed)"
             lines.append(
                 f"- {name} [{client['client_id'][:8]}] primary={bool(client.get('is_primary'))} admin={bool(client.get('is_admin'))} last_seen={client.get('last_seen_at') or 'never'}"
             )
+        activity_lines = self._client_activity_lines(clients[:8])
+        if activity_lines:
+            lines.append("Client activity (counts only):")
+            lines.extend(activity_lines)
         return "\n".join(lines)
 
     async def _tool_bots_overview(self, _: str) -> str:
         if self.bots_repo is None:
             return "Bot registry is not configured in this Orty process."
-        bots = self.bots_repo.list_bots(limit=20)
+        bots = self.bots_repo.list_bots(owner_client_id=_TOOL_SCOPE.get(), limit=20)
         if not bots:
             return "No managed bots are currently registered."
         lines = [f"Managed bots: {len(bots)} recent entries."]
@@ -1384,8 +1448,9 @@ class AIService:
     async def _tool_memory_overview(self, tool_input: str) -> str:
         if self.memory_records_repo is None or self.clients_repo is None:
             return "Structured memory overview is not configured in this Orty process."
+        scope = _TOOL_SCOPE.get()
         requested = tool_input.strip()
-        target_client_id = requested or None
+        target_client_id = scope or requested or None
         if target_client_id is None:
             primary = self.clients_repo.get_primary_client()
             if primary is None:
@@ -1406,7 +1471,7 @@ class AIService:
         configured = self.codey_client is not None
         if self.bug_reports_repo is None:
             return f"Codey configured={configured}. Bug-report repository is unavailable."
-        reports = self.bug_reports_repo.list_reports(limit=10)
+        reports = self.bug_reports_repo.list_reports(client_id=_TOOL_SCOPE.get(), limit=10)
         if not reports:
             return f"Codey configured={configured}. No recent bug reports are tracked."
         lines = [f"Codey configured={configured}. Recent bug reports: {len(reports)}."]
