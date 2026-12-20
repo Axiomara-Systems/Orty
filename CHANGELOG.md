@@ -8,6 +8,7 @@
 - Codey calls wait longer: plan 4500 s, execute 900 s, verify 3600 s, to fit Codey's agent loop. See `docs/ORTY_CODEY_INTEGRATION.md`.
 
 ### Added
+- Documented the optional MCP client (`docs/MCP_CLIENT.md`): configure any MCP servers, deny-by-default tool lists, tokens from environment variables, and a note on adapting servers that do not speak the full protocol. The client stays isolated from the rest of Orty.
 - Added a PostgreSQL Phase 1 storage seam with `DATABASE_URL` runtime selection, a canonical `postgres_schema_phase1.sql`, and initial adapter coverage for auth/chat-history/bug-report durability while preserving SQLite as the default dev/test path.
 - Added Vertex AI tool-calling support on the Cloud Run path so structured tool requests stay on `vertex_ai` and return normalized tool-call payloads instead of routing around to Ollama.
 - Added explicit tool-handshake metadata (`tool_request_id` plus per-call metadata) so Alfred can round-trip Vertex tool requests without guessing at the correlation state.
