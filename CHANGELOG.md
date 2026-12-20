@@ -5,7 +5,7 @@
 - Fix verification requests use Codey's `fix` method, so a report only becomes `fixed_verified` when a test that failed before now passes.
 
 ### Changed
-- Codey calls wait longer: plan 2700 s, execute 900 s, verify 3600 s, to fit Codey's agent loop. See `docs/ORTY_CODEY_INTEGRATION.md`.
+- Codey calls wait longer: plan 4500 s, execute 900 s, verify 3600 s, to fit Codey's agent loop. See `docs/ORTY_CODEY_INTEGRATION.md`.
 
 ### Added
 - Added a PostgreSQL Phase 1 storage seam with `DATABASE_URL` runtime selection, a canonical `postgres_schema_phase1.sql`, and initial adapter coverage for auth/chat-history/bug-report durability while preserving SQLite as the default dev/test path.

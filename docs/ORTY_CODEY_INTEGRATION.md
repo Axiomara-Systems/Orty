@@ -115,7 +115,7 @@ curl http://localhost:8000/tasks
 ### Timeouts
 
 Codey's patch agent works through many model calls and Gradle builds, so Orty waits much longer than for ordinary
-calls (`service/integrations/codey_client.py`): planning up to 2700 s, execution 900 s, verification 3600 s. A report
+calls (`service/integrations/codey_client.py`): planning up to 4500 s, execution 900 s, verification 3600 s. A report
 can sit in `in_triage` or `in_codey_processing` for most of an hour while this runs. If Orty is restarted during
 that wait, the in-flight report is left orphaned in that status and has to be re-filed.
 
